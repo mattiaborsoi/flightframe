@@ -258,9 +258,16 @@ def _panel_interval(phase: str, s: Session, eta: float | None,
                     now: float) -> int:
     """How long a frame should sleep before showing this flight again.
 
-    A panel refresh costs battery and a cruising aeroplane moves a
-    centimetre along the bar in half an hour, so cruise is cheap. The ends
-    are where something happens: the take-off, and the last 45 minutes.
+    Every wake in the air repaints the panel, because the minutes-to-go
+    figure has moved, and a repaint is what costs battery. Once the poster
+    says "airborne" nothing worth a repaint happens until the landing, so
+    the frame looks rarely in the climb and the cruise, a little more
+    often on the way down, and often only in the last quarter of an hour,
+    when the landing is what it is waiting for.
+
+    Waiting at the gate is different: a wake that finds the same picture
+    costs a few seconds of Wi-Fi and no repaint, so looking often there is
+    cheap and catches the take-off.
     """
     if phase == LANDED:
         return 10 * 60
@@ -270,14 +277,17 @@ def _panel_interval(phase: str, s: Session, eta: float | None,
         if off and off - 20 * 60 <= now <= off + 90 * 60:
             return 5 * 60
         return 15 * 60
-    since_off = now - s.t("act_off") if s.t("act_off") else None
-    if since_off is not None and since_off < 20 * 60:
-        return 5 * 60
     if eta is None:
         return 10 * 60           # overdue or unknown: stay attentive
-    if eta < 45:
+    if eta < 15:
         return 5 * 60
-    if eta < 120:
+    if eta < 45:
+        return 10 * 60
+    since_off = now - s.t("act_off") if s.t("act_off") else None
+    if eta < 120 or (since_off is not None and since_off < 20 * 60):
+        # The second half is one look shortly after take-off on a long
+        # flight, so the first airborne poster is not also the only one
+        # for half an hour.
         return 15 * 60
     return 30 * 60
 
@@ -904,7 +914,7 @@ class Engine:
                     manual=True, visible_from=now, last_try_at=now, lookups=1,
                     fa_flight_id=pick["fa_flight_id"])
         self.store.create(s)
-        self.store.event(s, f"started from the dashboard; pinned to "
+        self.store.event(s, f"started by hand; pinned to "
                             f"{s.fa_flight_id}: {why}", now)
         for note in apply_flight(s, pick, now):
             self.store.event(s, note, now)

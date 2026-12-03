@@ -493,6 +493,8 @@ class LongHaulOvernight(unittest.TestCase):
         w.run_until(utc(2026, 11, 20, 3, 0))
         self.assertEqual(w.shown("traveller").view(w.now).panel_interval_s, 1800)
         w.run_until(utc(2026, 11, 20, 9, 30))
+        self.assertEqual(w.shown("traveller").view(w.now).panel_interval_s, 600)
+        w.run_until(utc(2026, 11, 20, 9, 40))
         self.assertEqual(w.shown("traveller").view(w.now).panel_interval_s, 300)
 
 

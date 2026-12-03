@@ -281,7 +281,28 @@ class Tracking(unittest.TestCase):
         approach.times["est_on"] = now + 20 * 60
         self.assertGreater(cruise.view(now).panel_interval_s,
                            approach.view(now).panel_interval_s)
-        self.assertLessEqual(approach.view(now).panel_interval_s, 300)
+        self.assertLessEqual(approach.view(now).panel_interval_s, 600)
+
+    def test_the_frame_looks_often_only_when_the_landing_is_close(self):
+        """Every wake in the air is a repaint, so the pace follows the
+        minutes left: half-hourly in cruise, five minutes at the end."""
+        now = time.time()
+        f = _flight(AIRBORNE, now)
+        f.times["act_off"] = now - 3 * 3600
+        paces = []
+        for minutes_left in (300, 119, 44, 14, 3):
+            f.times["est_on"] = now + minutes_left * 60
+            paces.append(f.view(now).panel_interval_s // 60)
+        self.assertEqual(paces, [30, 15, 10, 5, 5])
+
+    def test_one_look_soon_after_take_off_on_a_long_flight(self):
+        now = time.time()
+        f = _flight(AIRBORNE, now)
+        f.times["est_on"] = now + 8 * 3600
+        f.times["act_off"] = now - 5 * 60
+        self.assertEqual(f.view(now).panel_interval_s, 15 * 60)
+        f.times["act_off"] = now - 40 * 60
+        self.assertEqual(f.view(now).panel_interval_s, 30 * 60)
 
     def test_progress_stays_on_the_bar(self):
         now = time.time()
