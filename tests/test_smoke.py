@@ -295,6 +295,17 @@ class Tracking(unittest.TestCase):
             paces.append(f.view(now).panel_interval_s // 60)
         self.assertEqual(paces, [30, 15, 10, 5, 5])
 
+    def test_a_flight_past_its_estimate_is_watched_closely(self):
+        """BA1454 on 3 Dec 2026 ran seven minutes past its estimate and the
+        frame, told to come back in ten, showed the landing late."""
+        now = time.time()
+        f = _flight(AIRBORNE, now)
+        f.times["est_on"] = now - 4 * 60
+        self.assertTrue(f.view(now).overdue)
+        self.assertEqual(f.view(now).panel_interval_s, 5 * 60)
+        f.times["est_on"] = now - 50 * 60
+        self.assertEqual(f.view(now).panel_interval_s, 10 * 60)
+
     def test_one_look_soon_after_take_off_on_a_long_flight(self):
         now = time.time()
         f = _flight(AIRBORNE, now)

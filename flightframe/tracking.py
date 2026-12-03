@@ -251,11 +251,13 @@ class View:
                     eta_minutes=eta, overdue=overdue, remaining_km=remaining,
                     landed_at=landed_at, hold_minutes=hold,
                     delay_minutes=delay, left_gate_at=left_gate, position=pos,
-                    panel_interval_s=_panel_interval(phase, s, eta, now))
+                    panel_interval_s=_panel_interval(
+                        phase, s, eta, now,
+                        late_s=now - end if overdue else None))
 
 
 def _panel_interval(phase: str, s: Session, eta: float | None,
-                    now: float) -> int:
+                    now: float, late_s: float | None = None) -> int:
     """How long a frame should sleep before showing this flight again.
 
     Every wake in the air repaints the panel, because the minutes-to-go
@@ -278,7 +280,13 @@ def _panel_interval(phase: str, s: Session, eta: float | None,
             return 5 * 60
         return 15 * 60
     if eta is None:
-        return 10 * 60           # overdue or unknown: stay attentive
+        # Past its estimated landing: it is on final approach, and the
+        # "any minute" poster does not change, so looking often is cheap
+        # and shows the landing promptly. Long overdue, or no estimate at
+        # all: stay attentive without hammering.
+        if late_s is not None and late_s < 30 * 60:
+            return 5 * 60
+        return 10 * 60
     if eta < 15:
         return 5 * 60
     if eta < 45:
