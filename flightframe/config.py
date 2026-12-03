@@ -38,6 +38,13 @@ def _load_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _money(value, fallback: float) -> float:
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return fallback
+
+
 def _hhmm(value: str, fallback: time) -> time:
     try:
         hh, _, mm = value.partition(":")
@@ -114,6 +121,8 @@ class AppConfig:
     app_hosts: frozenset[str]     # hostnames we serve; used by the CSRF check
     schedule_api_key: str = ""    # optional schedule-API key; see schedule.py
     schedule_provider: str = "aviationstack"   # or "aerodatabox" (RapidAPI)
+    flightaware_key: str = ""     # live tracking; see flightaware.py
+    flightaware_cap_usd: float = 4.50   # hard monthly spend limit
 
     @property
     def registry_path(self) -> Path:
@@ -149,7 +158,10 @@ def load_app(env_file: Path | None = None) -> AppConfig:
                      schedule_api_key=str(g("SCHEDULE_API_KEY", "") or ""),
                      schedule_provider=str(g("SCHEDULE_PROVIDER",
                                              "aviationstack") or
-                                           "aviationstack").strip().lower())
+                                           "aviationstack").strip().lower(),
+                     flightaware_key=str(g("FLIGHTAWARE_API_KEY", "") or ""),
+                     flightaware_cap_usd=_money(
+                         g("FLIGHTAWARE_MONTHLY_CAP_USD", ""), 4.50))
 
 
 def for_tenant(app: AppConfig, tenant: dict) -> Settings:

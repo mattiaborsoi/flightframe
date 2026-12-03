@@ -1,0 +1,65 @@
+{
+ "ident": "BAW117",
+ "ident_icao": "BAW117",
+ "ident_iata": "BA117",
+ "fa_flight_id": "BAW117-1796112815-airline-839p",
+ "actual_off": "2026-12-03T08:43:37Z",
+ "actual_on": null,
+ "foresight_predictions_available": true,
+ "predicted_out": null,
+ "predicted_off": null,
+ "predicted_on": null,
+ "predicted_in": null,
+ "predicted_out_source": null,
+ "predicted_off_source": null,
+ "predicted_on_source": null,
+ "predicted_in_source": null,
+ "origin": {
+  "code": "EGLL",
+  "code_icao": "EGLL",
+  "code_iata": "LHR",
+  "code_lid": null,
+  "timezone": "Europe/London",
+  "name": "Heathrow",
+  "city": "London",
+  "airport_info_url": "/airports/EGLL"
+ },
+ "destination": {
+  "code": "KJFK",
+  "code_icao": "KJFK",
+  "code_iata": "JFK",
+  "code_lid": "JFK",
+  "timezone": "America/New_York",
+  "name": "John F Kennedy Intl",
+  "city": "New York",
+  "airport_info_url": "/airports/KJFK"
+ },
+ "waypoints": [
+  51.48,
+  -0.46,
+  52.55,
+  -4.86,
+  52.69,
+  -5.5
+ ],
+ "first_position_time": "2026-12-03T08:20:22Z",
+ "last_position": {
+  "fa_flight_id": "BAW117-1796112815-airline-839p",
+  "altitude": 400,
+  "altitude_change": "D",
+  "groundspeed": 445,
+  "heading": 227,
+  "latitude": 44.37955,
+  "longitude": -69.21851,
+  "timestamp": "2026-12-03T14:50:46Z",
+  "update_type": "A"
+ },
+ "bounding_box": [
+  54.6031,
+  -69.21851,
+  44.37955,
+  -0.3804
+ ],
+ "ident_prefix": null,
+ "aircraft_type": "B772"
+}

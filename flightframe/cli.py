@@ -1,23 +1,25 @@
-"""Command line: render designs, follow a flight, run the service.
+"""Command line: run the service, and look inside it.
 
-    python -m flightframe.cli render all
-    python -m flightframe.cli track BA117
     python -m flightframe.cli serve
+    python -m flightframe.cli run-renderer --loop 180
+    python -m flightframe.cli tracking            # flights being followed, and why
+    python -m flightframe.cli api                 # API calls, cost and errors
+    python -m flightframe.cli track <tenant> BA117
 """
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from . import canvas as canvas_mod
-from .display import Selection
+from . import apilog, canvas as canvas_mod, flightaware, tracking
 from .registry import Registry
-from .tracking import Tracker
 from . import config, shapes as shapes_mod, sources
-from .render import BY_NAME, NAMES as DESIGN_NAMES
+from .render import NAMES as DESIGN_NAMES
 from .render import flight as flight_design
 from .web import serve
 
@@ -29,80 +31,148 @@ def _shapes(settings):
     return shapes_mod.Library(settings.cache_dir, settings.user_agent)
 
 
-def cmd_render(args, settings) -> int:
-    if not args.loop:
-        return _render_once(args, settings)
-    while True:                     # keeps a warm image on disk at all times
-        try:
-            _render_once(args, settings)
-        except Exception as exc:    # a bad render must not kill the service
-            print(f"render failed: {exc!r}", file=sys.stderr, flush=True)
-        try:
-            time.sleep(args.loop)
-        except KeyboardInterrupt:
-            return 0
+def _engine(app, registry=None, echo=None) -> tracking.Engine:
+    """The tracker, wired to this deployment's data folder and API key."""
+    store = tracking.Store(app.data_dir, echo=echo)
+    client = flightaware.Client(app.flightaware_key, app.data_dir,
+                                app.user_agent, cap_usd=app.flightaware_cap_usd)
+    return tracking.Engine(store, client, registry)
 
 
-def _render_once(args, settings) -> int:
-    """Draw the tracked-flight poster, if a flight is being tracked.
-
-    The travel board and the charge poster are rendered by their own
-    callers; this used to dispatch six designs, four of which drew the sky
-    overhead and are gone.
-    """
-    designs = DESIGNS if args.design == "all" else (args.design,)
-    if "flight" not in designs:
-        return 0
-    lib = _shapes(settings)
-    now = datetime.now()
-    tracker = Tracker(settings.data_dir, settings.cache_dir, settings.user_agent)
-    tracked = tracker.poll()
-    if tracked is None:
-        # Remove the stale poster. Otherwise the last tracked flight
-        # lingers in the gallery for as long as the files sit there —
-        # a six-day-old "LH404, 6h to go" card long after it landed.
+def _render_flight(session, registry, tenant, settings, lib) -> None:
+    """Draw the tracked-flight poster for one tenant, or remove the stale
+    one when nothing is tracked. Otherwise the last flight lingers in the
+    gallery for as long as the files sit there."""
+    if session is None:
         for suffix in (".png", ".bin", ".svg"):
             (settings.out_dir / f"flight{suffix}").unlink(missing_ok=True)
-        return 0
+        return
+    lang = tenant.get("lang") or "en"
+    try:
+        now = datetime.now(ZoneInfo(tenant["tz"]))
+    except (KeyError, ValueError):
+        now = datetime.now().astimezone()
+    line = flight_design.schedule_line(session, tenant["tz"], lang)
+    if line is None and session.row_id is not None:
+        # FlightAware has not answered yet: the list's own times will do.
+        for row in registry.flights_for(tenant["id"], resolve_follow=True):
+            if row["id"] == session.row_id:
+                line = _schedule_line(row, tenant)
+                break
     c = flight_design.render(
-        tracked, label=settings.label, shapes=lib, units=settings.units,
-        now=now, footnote=getattr(args, "flight_footnote", None),
-        schedule_line=getattr(args, "flight_schedule", None),
-        estimated=getattr(args, "flight_estimated", None),
-        lang=getattr(args, "flight_lang", "en"))
-    written = canvas_mod.render(c, settings.out_dir, "flight",
-                                dither=args.dither, keep_svg=args.svg)
-    print(f"flight    -> {written['png'].name}  "
-          f"({written['bin'].stat().st_size:,} bytes packed)", flush=True)
-    return 0
+        session, label=settings.label, shapes=lib, units=settings.units,
+        now=now, footnote=_next_flight_line(registry, tenant, session),
+        schedule_line=line, lang=lang)
+    canvas_mod.render(c, settings.out_dir, "flight")
 
 
-def cmd_track(args, settings) -> int:
-    tracker = Tracker(settings.data_dir, settings.cache_dir, settings.user_agent)
+def cmd_track(args) -> int:
+    """Follow a flight on one tenant's frame, by hand. For checking the
+    tracker against a real flight without touching anyone's flight list:
+    only that tenant's frame shows it."""
+    app = config.load_app()
+    registry = Registry(app.registry_path)
+    if registry.tenant(args.tenant) is None:
+        print(f"no such tenant: {args.tenant}", file=sys.stderr)
+        return 2
+    engine = _engine(app, echo=print)
     if args.flight.lower() in ("off", "none", "stop", "clear"):
-        tracker.clear()
-        print("tracking cleared")
+        ok = engine.stop(tracking.manual_key(args.tenant),
+                         "stopped from the command line")
+        print("tracking stopped" if ok else "nothing was being tracked")
         return 0
-    flight, message = tracker.start(args.flight)
+    session, message = engine.start_manual(args.tenant, args.flight)
     print(message)
-    if flight is None:
-        return 1
-    tracker.poll()
+    return 0 if session is not None else 1
+
+
+def cmd_tracking(args) -> int:
+    """What is being followed right now, what the frames would show, and
+    the trail of decisions behind it."""
+    app = config.load_app()
+    store = tracking.Store(app.data_dir)
+    now = time.time()
+
+    def stamp(epoch):
+        return time.strftime("%d %b %H:%MZ", time.gmtime(epoch)) if epoch else "?"
+
+    def show(session, folder: Path) -> None:
+        view = session.view(now)
+        o, d = session.place("origin"), session.place("destination")
+        print(f"{session.label}  {o.get('iata') or '???'}-{d.get('iata') or '???'}"
+              f"  [{session.key}]  {session.fa_flight_id or 'not pinned'}")
+        bits = [view.phase + (" (estimated)" if view.estimated else "")]
+        if view.progress is not None:
+            bits.append(f"{view.progress * 100:.0f}%")
+        if view.eta_minutes is not None:
+            bits.append(f"{view.eta_minutes:.0f} min to go")
+        bits.append(f"frame every {view.panel_interval_s // 60} min")
+        print("  " + " · ".join(bits))
+        print(f"  aircraft {session.registration or '?'} "
+              f"{session.aircraft_type or ''}  status {session.fa_status or '?'}")
+        print(f"  gate out {stamp(session.first('act_out', 'est_out', 'sched_out'))}"
+              f"  off {stamp(session.first('act_off', 'est_off', 'sched_off'))}"
+              f"  on {stamp(session.first('act_on', 'est_on', 'sched_on'))}"
+              f"  last answer {stamp(session.last_ok_at)}")
+        if session.ended_at:
+            print(f"  ended {stamp(session.ended_at)}: {session.end_reason}")
+        try:
+            lines = (folder / "events.jsonl").read_text().splitlines()
+        except OSError:
+            lines = []
+        for raw in lines[-args.events:] if args.events else []:
+            try:
+                e = json.loads(raw)
+                print(f"    {e['at'][5:16].replace('T', ' ')}  {e['event']}")
+            except (json.JSONDecodeError, KeyError):
+                continue
+        print()
+
+    active = store.active()
+    if args.archive:
+        for folder in store.archived(args.archive):
+            try:
+                raw = json.loads((folder / "state.json").read_text())
+                known = {f for f in tracking.Session.__dataclass_fields__}
+                show(tracking.Session(**{k: v for k, v in raw.items()
+                                         if k in known}), folder)
+            except (OSError, json.JSONDecodeError, TypeError):
+                print(f"{folder.name}: unreadable\n")
+        return 0
+    if not active:
+        print("nothing is being tracked")
+    for session in active:
+        show(session, store.folder(session.key))
     return 0
 
 
-def cmd_display(args, settings) -> int:
-    sel = Selection(settings.data_dir)
-    if not args.design:
-        tracked = Tracker(settings.data_dir, settings.cache_dir,
-                          settings.user_agent).load() is not None
-        print(f"chosen: {sel.current()}")
-        print(f"showing: {sel.effective(tracked)}")
-        print(f"options: {', '.join(sel.selectable())}")
-        return 0
-    ok, message = sel.set(args.design)
-    print(message)
-    return 0 if ok else 1
+def cmd_api(args) -> int:
+    """API calls this month: how many, what they cost, what failed."""
+    app = config.load_app()
+    usage = apilog.usage(app.data_dir)
+    if not usage:
+        print("no API calls recorded yet")
+    for month in sorted(usage):
+        total = sum(row["cost"] for row in usage[month].values())
+        print(f"{month}   total ${total:.3f}")
+        for key in sorted(usage[month]):
+            row = usage[month][key]
+            failed = f"  {row['failed']} failed" if row["failed"] else ""
+            print(f"  {key:24} {row['calls']:5} calls  ${row['cost']:.3f}{failed}")
+            if row.get("last_error"):
+                print(f"      last error: {row['last_error'][:150]}")
+    cap = app.flightaware_cap_usd
+    spent = apilog.month_cost(app.data_dir, flightaware.SERVICE)
+    print(f"FlightAware this month: ${spent:.3f} of a ${cap:.2f} cap"
+          + ("" if app.flightaware_key else "   (no API key set)"))
+    rows = apilog.recent(app.data_dir, args.calls, errors_only=args.errors)
+    if rows:
+        print("\nrecent calls" + (" (failures only)" if args.errors else "") + ":")
+    for row in rows:
+        print(f"  {row['at'][5:16].replace('T', ' ')}  {row['service']}:{row['op']:9}"
+              f" {str(row['status']):6} {row['ms']:5} ms  ${row['cost']:.3f}"
+              f"  {row.get('flight') or ''}  {row.get('error') or ''}"[:200])
+    return 0
 
 
 def cmd_serve(args, settings=None) -> int:
@@ -162,44 +232,49 @@ def cmd_firmware(args) -> int:
 
 
 def cmd_run_renderer(args) -> int:
-    """Render every active tenant's posters from the collector snapshots."""
+    """The service loop: advance every tracked flight, then draw every
+    active tenant's posters."""
     from .render import charge as charge_design
+    from . import schedule as schedule_mod
     app = config.load_app()
     registry = Registry(app.registry_path)
+    engine = _engine(app, registry,
+                     echo=lambda line: print(line, flush=True))
+    store = engine.store
+    if not app.flightaware_key:
+        print("no FLIGHTAWARE_API_KEY: flights will be shown from the "
+              "airline schedule only", flush=True)
+    showing: dict[str, str] = {}      # tenant -> what its frame shows, for the log
+
+    def followed_live(row) -> bool:
+        session = store.load(tracking.row_key(row["id"]))
+        return session is not None and session.live(time.time())
+
     while True:
         started = time.time()
+        try:
+            engine.run()
+        except Exception as exc:         # tracking must not stop the posters
+            print(f"tracking pass failed: {exc!r}", file=sys.stderr, flush=True)
         for tenant in registry.tenants():
             settings = config.for_tenant(app, tenant)
-            fake = argparse.Namespace(design="all", dither=False,
-                                      svg=False, loop=0)
             try:
-                from . import schedule as schedule_mod
                 schedule_mod.refresh_due(registry, tenant["id"],
                                          app.schedule_api_key,
                                          settings.cache_dir,
                                          settings.user_agent,
-                                         provider=app.schedule_provider)
-                _activate_due_flights(registry, tenant, settings)
-                fake.flight_lang = tenant.get("lang") or "en"
-                fake.flight_footnote = _next_flight_line(registry, tenant,
-                                                          settings)
-                fake.flight_schedule = _tracked_schedule_line(
-                    registry, tenant, settings)
-                fake.flight_estimated = None
-                tr = Tracker(settings.data_dir, settings.cache_dir,
-                             settings.user_agent).load()
-                if tr is not None:
-                    for row in registry.flights_for(tenant["id"],
-                                                    resolve_follow=True):
-                        if row["flight_no"] != tr.query:
-                            continue
-                        if _sync_hints(tr, row):
-                            Tracker(settings.data_dir, settings.cache_dir,
-                                    settings.user_agent).save(tr)
-                        if tr.last_seen is None:
-                            fake.flight_estimated = _estimated_progress(row)
-                        break
-                _render_once(fake, settings)
+                                         provider=app.schedule_provider,
+                                         data_dir=app.data_dir,
+                                         skip=followed_live)
+                session = tracking.for_tenant(store, registry, tenant)
+                _render_flight(session, registry, tenant, settings,
+                               _shapes(settings))
+                now_showing = "the travel board" if session is None else (
+                    f"{session.label} ({session.view(time.time()).phase})")
+                if showing.get(tenant["id"]) != now_showing:
+                    showing[tenant["id"]] = now_showing
+                    print(f"frame[{tenant['id']}]: showing {now_showing}",
+                          flush=True)
                 # The charge poster: cheap, and canvas.render skips the write
                 # (and therefore the frame skips the blit) when unchanged.
                 canvas_mod.render(
@@ -219,108 +294,6 @@ def cmd_run_renderer(args) -> int:
 
 
 # -- admin ------------------------------------------------------------------
-
-def _activate_due_flights(registry, tenant, settings) -> None:
-    """Start live tracking for a listed flight on its day.
-
-    Runs in the renderer's per-tenant pass. Manual tracking always wins: if
-    anything is already tracked (or holding after landing), listed flights
-    wait. A flight still untracked by the end of its day is marked missed —
-    wrong number, cancelled, or never picked up by the receivers.
-    """
-    from datetime import date as _date
-    from zoneinfo import ZoneInfo
-    try:
-        today = datetime.now(ZoneInfo(tenant["tz"])).date()
-    except Exception:
-        today = _date.today()
-    # A family frame follows the traveller's list and may track the flight on
-    # its own glass, but the row STATUS is the traveller's bookkeeping alone —
-    # a follower must never write it, or the two renderer passes race over the
-    # same rows and mark flights done before they depart.
-    is_owner = not tenant.get("follows_flights_of")
-    flights = registry.flights_for(tenant["id"], resolve_follow=True)
-    tracker = Tracker(settings.data_dir, settings.cache_dir,
-                      settings.user_agent)
-    active = tracker.load()
-    free = active is None or active.status == "expired"   # manual tracking wins
-    try:
-        now_local = datetime.now(ZoneInfo(tenant["tz"]))
-    except Exception:
-        now_local = datetime.now()
-    from datetime import timedelta as _td
-    for row in flights:
-        # The day it actually leaves, which a delay past midnight moves.
-        due = (_date.fromisoformat(row["date"])
-               + _td(days=row.get("dep_day_offset") or 0))
-        cancelled = str(row.get("airline_status") or "").startswith("Cancel")
-        if row["status"] == "tracking" and _blind_flight_over(row):
-            current = tracker.load()
-            if (current is not None and current.query == row["flight_no"]
-                    and current.last_seen is None):
-                # Only the blind case: a flight the receivers actually saw
-                # ends through the tracker's own landed/hold lifecycle.
-                tracker.clear()
-                free = True
-            if is_owner:
-                registry.flight_set_status(
-                    row["id"], "missed" if cancelled else "done")
-            continue
-        # Today, or tomorrow when times are known: a 00:20 departure opens
-        # its two-hour window at 22:20 the evening before, and a date-only
-        # test would have let that window pass unnoticed. Without times
-        # the old whole-day behaviour stands, so only today qualifies.
-        has_times = bool(row.get("dep_time") or row.get("arr_time"))
-        day_ok = due == today or (has_times and due == today + _td(days=1))
-        if (day_ok and free and not cancelled
-                and row["status"] == "upcoming"
-                and _takeover_open(row, now_local, settings)):
-            # Only rows that have never been flown: a row already in
-            # "tracking" whose tracker session ended has LANDED — the flip
-            # to done below must win, not a fresh takeover of the same
-            # flight (TK1986 was resurrected twice this way after its
-            # 30-minute hold expired).
-            flight, _msg = tracker.start(row["flight_no"])
-            if flight is not None:
-                # The schedule API outranks the static route database on
-                # where this dated flight is actually going (BA588's route
-                # entry says Linate; today's schedule says Malpensa), and
-                # on where it leaves from: labelling the route database's
-                # Pisa "VCE" left the poster measuring a Venice flight
-                # from Tuscany, 1,186 km against an actual 1,151.
-                changed = _sync_hints(flight, row)
-                if changed:
-                    tracker.save(flight)
-                tracker.poll()
-                free = False                # this frame's glass is now taken
-                if is_owner:
-                    registry.flight_set_status(row["id"], "tracking")
-                print(f"flight[{tenant['id']}]: tracking {row['flight_no']}",
-                      flush=True)
-        if not is_owner:
-            continue
-        if row["status"] == "tracking" and free:
-            registry.flight_set_status(
-                row["id"], "done" if due <= today else "upcoming")
-        elif due < today and row["status"] != "tracking":
-            registry.flight_set_status(row["id"], "missed")
-
-
-def _tracked_schedule_line(registry, tenant, settings) -> str | None:
-    """The schedule line for the flight on this frame's tracker. Matched by
-    flight number, not row status: the status flip belongs to the OWNER's
-    render pass, and a follower frame renders first when its tenant id
-    sorts first — keying on status left the famiglia frame's poster
-    without times for a pass."""
-    tracked = Tracker(settings.data_dir, settings.cache_dir,
-                      settings.user_agent).load()
-    if tracked is None:
-        return None
-    for row in registry.flights_for(tenant["id"], resolve_follow=True):
-        if row["flight_no"] == tracked.query and row["status"] != "done":
-            return _schedule_line(row, tenant)
-    return None
-
 
 def _schedule_line(row, tenant) -> str | None:
     """"TPA 12:31 – PHL 15:16 · in Italia 18:31 – 21:16": the airports'
@@ -352,16 +325,13 @@ def _schedule_line(row, tenant) -> str | None:
         return left
 
 
-def _next_flight_line(registry, tenant, settings) -> tuple | None:
+def _next_flight_line(registry, tenant, session) -> tuple | None:
     """"Next: Milan -> Copenhagen · SK1516 · 19/Nov/2026" for the tracked
     poster's footer — the row after the one being flown, connections first."""
     from .render.next import _date_str, _row_route
     from datetime import date as _date
-    tracked = Tracker(settings.data_dir, settings.cache_dir,
-                      settings.user_agent).load()
     rows = [r for r in registry.flights_for(tenant["id"], resolve_follow=True)
-            if r["status"] == "upcoming"
-            and (tracked is None or r["flight_no"] != tracked.query)]
+            if r["status"] == "upcoming" and r["id"] != session.row_id]
     if not rows:
         return None
     row = rows[0]
@@ -374,186 +344,6 @@ def _next_flight_line(registry, tenant, settings) -> tuple | None:
     return (word, _row_route(row), " · ".join(detail))
 
 
-def _sync_hints(flight, row) -> bool:
-    """Keep the tracker's identification hints fresh from the schedule:
-    tail registration, expected airframe type, and the departure instant
-    that opens the origin-airport hunt window."""
-    from .render.next import _type_code
-    changed = False
-    # The schedule's tail is a ROSTER. Once a transponder or FlightAware
-    # has said which airframe is actually flying this leg, the roster is
-    # the stale one: it re-asserted the rostered G-TTNL over the observed
-    # G-TTSE on the very next pass, quietly undoing the swap detection.
-    if (row.get("registration") and not flight.reg_observed
-            and flight.registration != row["registration"]):
-        flight.registration = row["registration"]
-        changed = True
-    hint = _type_code(row.get("aircraft"))
-    if hint and flight.type_hint != hint:
-        flight.type_hint = hint
-        changed = True
-    dep = _dep_instant(row)
-    epoch = dep.timestamp() if dep else None
-    if epoch and flight.dep_epoch != epoch:
-        flight.dep_epoch = epoch
-        changed = True
-    return _sync_airports(flight, row) or changed
-
-
-def _sync_airports(flight, row) -> bool:
-    """Let the dated schedule's airports win over the route database's.
-
-    The keyless route table is static and drifts a season behind (it
-    still flew BA607 out of Pisa while the schedule said Venice), so it
-    can name the wrong airport AND the wrong coordinates. Runs on every
-    pass, not only at takeover: a schedule refresh mid-flight must reach
-    a tracker that is already running.
-    """
-    changed = False
-    for side in ("origin", "destination"):
-        ap = getattr(flight, side)
-        if not ap:
-            continue
-        code = (row.get(side) or "").upper()
-        if code and len(code) == 3 and ap.get("iata") != code:
-            ap["iata"] = code
-            changed = True
-        city = row.get(f"{side}_city")
-        if city and ap.get("city") != city:
-            ap["city"] = city
-            changed = True
-        lat, lon = row.get(f"{side}_lat"), row.get(f"{side}_lon")
-        if lat is not None and lon is not None \
-                and (ap.get("lat"), ap.get("lon")) != (lat, lon):
-            ap["lat"], ap["lon"] = lat, lon
-            changed = True
-    return changed
-
-
-def _arr_instant(row):
-    """Absolute arrival time as an aware datetime, or None."""
-    from datetime import datetime, timedelta, timezone
-    if not (row.get("arr_time") and row.get("arr_offset_min") is not None):
-        return None
-    try:
-        t = datetime.fromisoformat(f"{row['date']} {row['arr_time']}")
-        t = t.replace(tzinfo=timezone(timedelta(
-            minutes=row["arr_offset_min"])))
-        # arr_day_offset counts from the DEPARTURE, so a departure pushed
-        # past midnight carries the arrival with it.
-        return t + timedelta(days=(row.get("dep_day_offset") or 0)
-                             + (row.get("arr_day_offset") or 0))
-    except ValueError:
-        return None
-
-
-def _dep_instant(row):
-    from datetime import datetime, timedelta, timezone
-    if not (row.get("dep_time") and row.get("dep_offset_min") is not None):
-        return None
-    try:
-        t = datetime.fromisoformat(f"{row['date']} {row['dep_time']}")
-        t = t.replace(tzinfo=timezone(timedelta(
-            minutes=row["dep_offset_min"])))
-        return t + timedelta(days=row.get("dep_day_offset") or 0)
-    except ValueError:
-        return None
-
-
-def _blind_flight_over(row) -> bool:
-    """A flight tracked only through the airline feed is over when the
-    airline says it landed (plus the same 30-minute hold live tracking
-    gets), or long after scheduled arrival as a backstop."""
-    from datetime import datetime, timedelta, timezone
-    status = str(row.get("airline_status") or "")
-    arr = _arr_instant(row)
-    now = datetime.now(timezone.utc)
-    if status.startswith("Cancel"):
-        return True
-    if arr is None:
-        return False
-    if status in ("Landed", "Arrived") and now > arr + timedelta(minutes=30):
-        return True
-    return now > arr + timedelta(hours=4)
-
-
-def _estimated_progress(row) -> dict | None:
-    """Clock-derived progress for a flight the receivers cannot see:
-    the airline says it is flying, so show the fraction of the scheduled
-    block time that has elapsed rather than a stuck 'waiting'."""
-    from datetime import datetime, timezone
-    if str(row.get("airline_status") or "") not in ("EnRoute", "Departed"):
-        return None
-    dep, arr = _dep_instant(row), _arr_instant(row)
-    if not (dep and arr) or arr <= dep:
-        return None
-    now = datetime.now(timezone.utc)
-    frac = (now - dep).total_seconds() / (arr - dep).total_seconds()
-    return {"frac": min(max(frac, 0.03), 0.97)}
-
-
-def _takeover_open(row, now_local, settings) -> bool:
-    """Should the tracked-flight design take the glass yet?
-
-    The board used to switch over at midnight and show "waiting for it to
-    take off" for an entire day. The window opens 2 hours before the
-    scheduled departure and the tracker itself closes it 30 minutes after
-    landing. Departure times are the AIRPORT's clock; when the schedule
-    refresh has stored that airport's UTC offset the comparison is exact
-    (a 12:31 Tampa departure is 18:31 on an Italian frame — the board
-    once took over six hours early by ignoring this, and per-date offsets
-    make summer time arrive already applied). Without an offset the
-    airport clock is read as tenant-local, the least-wrong fallback; with
-    only an arrival time, departure is estimated from the route length;
-    with no times at all the whole-day behaviour stands (better a dull
-    wait than a missed flight).
-    """
-    from datetime import timedelta
-    def _at(hhmm: str, days: int = 0):
-        """The airport's clock face read as the frame's own — the
-        least-wrong fallback when no UTC offset was stored."""
-        return now_local.replace(hour=int(hhmm[:2]), minute=int(hhmm[3:5]),
-                                 second=0, microsecond=0) \
-            + timedelta(days=days)
-    try:
-        # The stored instant is exact: it carries the airport's own UTC
-        # offset for that date, and the extra day when a delay pushed the
-        # departure past midnight.
-        dep = _dep_instant(row)
-        if dep is not None:
-            return now_local >= dep - timedelta(hours=2)
-        if row.get("dep_time"):
-            return now_local >= _at(
-                row["dep_time"], row.get("dep_day_offset") or 0) \
-                - timedelta(hours=2)
-        arr = _arr_instant(row)
-        if arr is not None:
-            return now_local >= arr - timedelta(
-                hours=_cruise_hours(row, settings) + 1)
-        if row.get("arr_time"):
-            start = _at(row["arr_time"]) - timedelta(
-                hours=_cruise_hours(row, settings) + 1)
-            return now_local >= start
-    except (ValueError, TypeError):
-        pass
-    return True
-
-
-def _cruise_hours(row, settings) -> float:
-    """Rough block time from the route's length, for flights that publish
-    only an arrival time."""
-    try:
-        enr = sources.Enricher(settings.cache_dir, settings.user_agent)
-        route = enr.route(row["flight_no"]) or {}
-        o = route.get("origin") or {}
-        d = route.get("destination") or {}
-        km = sources.haversine_nm(o["latitude"], o["longitude"],
-                                  d["latitude"], d["longitude"]) * 1.852
-        return km / 800.0 + 0.4
-    except Exception:
-        return 1.5
-
-
 def _render_next(registry, tenant, settings) -> None:
     """The travel board, rendered from the (possibly followed) flight list."""
     from .render import next as next_design
@@ -561,17 +351,9 @@ def _render_next(registry, tenant, settings) -> None:
     _attach_cities(flights, settings)
     followed = tenant.get("follows_flights_of")
     owner = registry.tenant(followed) if followed else tenant
-    live = None
-    if flights:
-        from datetime import date as _date
-        soon = (_date.fromisoformat(flights[0]["date"])
-                - _date.today()).days <= 1
-        if soon:
-            live = _live_details(flights[0], settings)
     lib = shapes_mod.Library(settings.cache_dir, settings.user_agent)
     c = next_design.render(flights, name=(owner or tenant)["name"],
-                           lang=tenant.get("lang") or "en", live=live,
-                           shapes=lib)
+                           lang=tenant.get("lang") or "en", shapes=lib)
     canvas_mod.render(c, settings.out_dir, "next")
 
 
@@ -599,36 +381,6 @@ def _attach_cities(flights: list[dict], settings) -> None:
         enr.save()
     except Exception:
         pass                      # city names are a bonus, never a failure
-
-
-def _live_details(row, settings) -> dict | None:
-    """Within 24h of departure the transponder world starts to know the
-    flight: pull tail number and exact type once the callsign is live."""
-    try:
-        # adsb.lol matches the broadcast ICAO callsign (BAW117), not the IATA
-        # flight number as printed (BA117); resolve it via adsbdb first, the
-        # same conversion tracking.py does. Fall back to the number as typed.
-        enr = sources.Enricher(settings.cache_dir, settings.user_agent)
-        route = enr.route(row["flight_no"]) or {}
-        enr.save()
-        callsign = route.get("callsign_icao") or row["flight_no"]
-        found = sources._get(
-            f"https://api.adsb.lol/v2/callsign/{callsign}",
-            settings.user_agent, attempts=1)
-        ac = ((found or {}).get("ac") or [None])[0]
-        if not ac:
-            return None
-        live = {"registration": (ac.get("r") or "").strip() or None}
-        enricher = sources.Enricher(settings.cache_dir, settings.user_agent)
-        frame = enricher.airframe(ac.get("hex", "").strip()) or {}
-        enricher.save()
-        live["type_name"] = frame.get("type") or ac.get("t")
-        year = frame.get("year_built") or frame.get("manufactured")
-        if year:
-            live["age_years"] = max(0, datetime.now().year - int(year))
-        return live
-    except Exception:
-        return None       # enrichment is a bonus, never a failure
 
 
 def cmd_tenant(args) -> int:
@@ -697,7 +449,7 @@ def cmd_migrate_legacy(args) -> int:
         awake_from=f"{legacy.awake_from:%H:%M}",
         awake_until=f"{legacy.awake_until:%H:%M}")
     dest = app.tenant_data(args.id)
-    for name in ("tracking.json", "display.json"):
+    for name in ("display.json",):
         src = legacy.data_dir / name
         if src.exists() and not (dest / name).exists():
             shutil.copy2(src, dest / name)
@@ -738,22 +490,26 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="flightframe")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    r = sub.add_parser("render", help="render one design, or all of them")
-    r.add_argument("design", choices=(*DESIGNS, "all"))
-    r.add_argument("--dither", action="store_true",
-                   help="Floyd-Steinberg instead of nearest colour")
-    r.add_argument("--svg", action="store_true", help="also keep the source SVG")
-    r.add_argument("--loop", type=int, default=0, metavar="SECONDS",
-                   help="re-render every SECONDS (0 = once)")
-    r.set_defaults(fn=cmd_render)
-
-    tr = sub.add_parser("track", help="follow one flight, or 'off' to stop")
+    tr = sub.add_parser("track", help="follow a flight on one tenant's "
+                                      "frame by hand, or 'off' to stop")
+    tr.add_argument("tenant", help="tenant id whose frame shows it")
     tr.add_argument("flight", help="flight number as printed, e.g. BA117")
-    tr.set_defaults(fn=cmd_track)
+    tr.set_defaults(fn2=cmd_track)
 
-    dp = sub.add_parser("display", help="which poster the frame shows")
-    dp.add_argument("design", nargs="?", help="omit to see the current choice")
-    dp.set_defaults(fn=cmd_display)
+    tk = sub.add_parser("tracking", help="flights being followed, what the "
+                                         "frames show, and the decision log")
+    tk.add_argument("--events", type=int, default=12, metavar="N",
+                    help="log lines to show per flight (default 12)")
+    tk.add_argument("--archive", type=int, default=0, metavar="N",
+                    help="show the last N finished flights instead")
+    tk.set_defaults(fn2=cmd_tracking)
+
+    ap = sub.add_parser("api", help="API calls: counts, cost, failures")
+    ap.add_argument("--calls", type=int, default=15, metavar="N",
+                    help="recent calls to list (default 15)")
+    ap.add_argument("--errors", action="store_true",
+                    help="list only the calls that failed")
+    ap.set_defaults(fn2=cmd_api)
 
     sv = sub.add_parser("serve", help="multi-tenant dashboard + device API")
     sv.add_argument("--port", type=int, default=8080)

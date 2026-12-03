@@ -1,541 +1,971 @@
-"""Follow one specific flight from pushback to thirty minutes after landing.
+"""Follow one dated flight from two hours before it leaves to half an hour
+after it lands.
 
-You give it a flight number as it appears on a boarding pass ("BA117");
-adsbdb turns that into an ICAO callsign and a route with airport coordinates,
-and adsb.lol's global callsign lookup finds the aircraft wherever it is.
+One flight, one session, shared by every frame that shows it. A session
+lives in data/tracking/active/<key>/ and is written by one process only (the
+renderer); frames and the dashboard read it.
 
-The hard part is not the tracking, it is the gaps. adsb.lol is a volunteer
-receiver network with nothing in the middle of an ocean, so a London-New York
-flight simply vanishes for two hours somewhere past Ireland. Treating that as
-"landed" or "lost" would break the feature exactly when it is most interesting,
-so a flight that disappears goes to OUT_OF_RANGE and keeps its last known
-position on the poster until it either comes back or is overdue.
+    state.json     everything known about the flight right now
+    events.jsonl   every decision, with its reason, in order
+    raw/           FlightAware's answers exactly as they arrived
 
-States:
+FlightAware is the source of truth. The first lookup pins the session to one
+`fa_flight_id` (one dated departure) and every later call asks about that
+id, so the session cannot wander onto yesterday's flight, the aircraft's
+next leg, or another aeroplane. What FlightAware reports decides the phase:
 
-    SCHEDULED      route resolved, no position yet — not off the ground
-    AIRBORNE       being received
-    OUT_OF_RANGE   was airborne, nothing heard for a while, not near arrival
-    LANDED         on the ground, or vanished low and close to the destination
-    EXPIRED        landed more than HOLD_MINUTES ago; the frame moves on
+    SCHEDULED   no wheels-up time yet (it may have left the gate)
+    AIRBORNE    FlightAware has an actual take-off time and no landing time
+    LANDED      FlightAware has an actual landing time; held for 30 minutes
+
+A flight is never "landed" because it went quiet, and never "airborne"
+because the clock says it should be. When FlightAware cannot be reached the
+session falls back to the airline schedule and says on the poster that the
+progress is an estimate. Every session also has a hard end tied to the
+schedule, so nothing can sit on a frame for hours after the flight is over.
+
+The previous tracker pieced a flight together from a volunteer receiver
+network: guessing the callsign, hunting for a climbing aircraft near the
+airport, then following its transponder. On a six-flight trip in late 2026
+it followed the wrong aircraft, declared flights landed mid-air, and left
+finished flights on the frames for up to seventeen hours. All of that is
+gone.
 """
 from __future__ import annotations
 
 import json
-import math
 import os
+import re
+import shutil
 import time
-from dataclasses import dataclass, asdict, field
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
-from . import sources
+from . import airlines, flightaware
+from .sources import unpad_callsign
 
-SCHEDULED, AIRBORNE, OUT_OF_RANGE, LANDED, EXPIRED = (
-    "scheduled", "airborne", "out_of_range", "landed", "expired")
+SCHEDULED, AIRBORNE, LANDED = "scheduled", "airborne", "landed"
 
-# How long a landed flight stays on the wall before the normal rotation resumes.
-HOLD_MINUTES = 30
-# Silence longer than this means we have lost contact, not that it landed.
-SILENCE_MINUTES = 12
-# Within this of the destination, low and silent, counts as arrived.
-ARRIVAL_KM = 45.0
-ARRIVAL_ALT_FT = 10_000
-# A flight nobody ever hears from is abandoned after this.
-STALE_HOURS = 26
+TAKEOVER_S = 2 * 3600        # a flight takes the glass this long before leaving
+HOLD_S = 30 * 60             # and keeps it this long after landing
+
+# Give-ups. Generous on purpose: a long delay is still the same flight.
+NEVER_FOUND_S = 6 * 3600     # FlightAware never listed it, this long after departure
+NEVER_LEFT_S = 24 * 3600     # listed, but no take-off this long after it was due
+NEVER_LANDED_S = 3 * 3600    # airborne, but no landing this long after the estimate
+UNDATED_S = 36 * 3600        # a session with no times at all
+
+# FlightAware data older than this is not "live" any more: the poster
+# switches to the schedule-based estimate and says so.
+STALE_S = 45 * 60
+
+MILE_KM = 1.609344
+_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_IDENT_RE = re.compile(r"^[A-Z0-9]{3,8}$")
+
+TIME_KEYS = ("sched_out", "est_out", "act_out", "sched_off", "est_off",
+             "act_off", "sched_on", "est_on", "act_on", "sched_in", "est_in",
+             "act_in")
+_FA_TIME = {"sched": "scheduled", "est": "estimated", "act": "actual"}
 
 
 @dataclass
-class Flight:
-    query: str                       # what the user typed
-    callsign: str                    # ICAO, e.g. BAW117
-    callsign_iata: str | None
-    airline: str | None
-    origin: dict[str, Any] | None
-    destination: dict[str, Any] | None
-    started_at: float
-    status: str = SCHEDULED
-    last_seen: float | None = None
-    landed_at: float | None = None
-    position: dict[str, Any] | None = None
+class Session:
+    key: str                          # "row5", "manual-<tenant>"
+    flight_no: str                    # as listed or typed
+    owner: str                        # tenant that listed or started it
+    created_at: float
+    row_id: int | None = None
+    manual: bool = False
+    # Frames show the session from this moment. None until a departure time
+    # is known from the list or from FlightAware.
+    visible_from: float | None = None
+    # What the flight list knows: used to pin the right dated flight, and as
+    # the clock when FlightAware cannot be reached.
+    hint: dict[str, Any] = field(default_factory=dict)
+    # Identity, from FlightAware.
+    fa_flight_id: str | None = None
+    ident_iata: str | None = None
+    ident_icao: str | None = None
+    airline_icao: str | None = None
+    origin: dict[str, Any] | None = None       # iata, city, name, tz
+    destination: dict[str, Any] | None = None
     registration: str | None = None
-    type: str | None = None
-    history: list[list[float]] = field(default_factory=list)   # [lat, lon] samples
-    # identification: the transponder hex is the one ID that never changes
-    # mid-flight; the rest are hints for finding it at the origin airport.
-    hex: str | None = None
-    airline_icao: str | None = None   # callsign prefix, e.g. THY
-    type_hint: str | None = None      # expected ICAO type, e.g. A359
-    dep_epoch: float | None = None    # scheduled departure, absolute
-    # True once a transponder or FlightAware has told us which airframe is
-    # ACTUALLY flying this leg. The schedule's tail is only a roster,
-    # published hours ahead, and must never overwrite an observation.
-    reg_observed: bool = False
-    fa_tries: int = 0                 # AeroAPI identification attempts
-    fa_last: float | None = None
+    aircraft_type: str | None = None           # ICAO type, e.g. B772
+    # State, from FlightAware.
+    phase: str = SCHEDULED
+    cancelled: bool = False
+    diverted: bool = False
+    fa_status: str | None = None
+    times: dict[str, float] = field(default_factory=dict)
+    progress_percent: int | None = None
+    route_km: float | None = None
+    gate_origin: str | None = None
+    terminal_origin: str | None = None
+    gate_destination: str | None = None
+    terminal_destination: str | None = None
+    position: dict[str, Any] | None = None     # lat lon alt_ft gs heading change ts
+    # Bookkeeping.
+    last_try_at: float | None = None           # last FlightAware attempt
+    last_ok_at: float | None = None            # last answer that parsed
+    last_position_at: float | None = None
+    lookups: int = 0
+    failures: int = 0                          # consecutive
+    ended_at: float | None = None
+    end_reason: str | None = None
 
-    # -- derived ----------------------------------------------------------
+    # -- what the schedule and FlightAware say, merged --------------------
 
-    @property
-    def route_km(self) -> float | None:
-        if not (self.origin and self.destination):
-            return None
-        return _km(self.origin["lat"], self.origin["lon"],
-                   self.destination["lat"], self.destination["lon"])
+    def t(self, key: str) -> float | None:
+        return self.times.get(key)
 
-    @property
-    def progress(self) -> float | None:
-        """0..1 along the route, from how far it is between the two airports.
-
-        Using distance-from-origin over total would run past 1.0 on any route
-        that is not a straight line; splitting the two legs keeps it honest
-        even when the aircraft is well off the great circle.
-        """
-        if not (self.position and self.origin and self.destination):
-            return None
-        lat, lon = self.position["lat"], self.position["lon"]
-        flown = _km(self.origin["lat"], self.origin["lon"], lat, lon)
-        remaining = _km(lat, lon, self.destination["lat"], self.destination["lon"])
-        total = flown + remaining
-        if total <= 0:
-            return None
-        if self.status == LANDED:
-            return 1.0
-        return max(0.0, min(1.0, flown / total))
+    def first(self, *keys: str) -> float | None:
+        for key in keys:
+            if self.times.get(key) is not None:
+                return self.times[key]
+        return None
 
     @property
-    def remaining_km(self) -> float | None:
-        if not (self.position and self.destination):
-            return None
-        return _km(self.position["lat"], self.position["lon"],
-                   self.destination["lat"], self.destination["lon"])
+    def label(self) -> str:
+        return self.ident_iata or self.flight_no
+
+    def place(self, side: str) -> dict[str, Any]:
+        """Airport for 'origin' or 'destination': FlightAware's, else the
+        flight list's."""
+        known = getattr(self, side) or {}
+        return {"iata": known.get("iata") or self.hint.get(side),
+                "city": known.get("city") or self.hint.get(f"{side}_city"),
+                "tz": known.get("tz")}
 
     @property
-    def eta_minutes(self) -> float | None:
-        km = self.remaining_km
-        speed = (self.position or {}).get("gs")
-        if km is None or not speed or speed < 40:
-            return None
-        return km / (speed * 1.852) * 60
+    def airline(self) -> str | None:
+        name = airlines.lookup(self.airline_icao).name if self.airline_icao else ""
+        return name or self.hint.get("airline") or None
 
     @property
-    def panel_interval_s(self) -> int:
-        """How long the frame should sleep before showing this flight again.
-
-        A flat five minutes across a long-haul is roughly 85 full panel
-        refreshes, a serious bite out of a charge, and almost all of them show
-        an aeroplane that has moved a centimetre along a bar. The interesting
-        moments are the ends: climb-out, descent, and the last half hour. So
-        cruise is cheap and the approach is expensive, which is the right way
-        round.
-        """
-        if self.status == SCHEDULED:
-            return 15 * 60
-        if self.status == OUT_OF_RANGE:
-            return 30 * 60          # no receivers out there; polling won't help
-        if self.status == LANDED:
-            return 10 * 60
-
-        vs = (self.position or {}).get("vs") or 0
-        if abs(vs) > 700:
-            return 5 * 60           # climbing out or coming down
-
-        eta = self.eta_minutes
-        if eta is None:
-            return 20 * 60
-        if eta < 45:
-            return 5 * 60
-        if eta < 120:
-            return 15 * 60
-        return 30 * 60
+    def dep_due(self) -> float | None:
+        """Best current idea of when it leaves the gate."""
+        return self.first("act_out", "est_out", "sched_out", "est_off",
+                          "sched_off") or self.hint.get("dep")
 
     @property
-    def silent_minutes(self) -> float | None:
-        if self.last_seen is None:
-            return None
-        return (time.time() - self.last_seen) / 60
+    def off_due(self) -> float | None:
+        """Best current idea of when it takes off."""
+        return self.first("act_off", "est_off", "sched_off", "est_out",
+                          "sched_out") or self.hint.get("dep")
 
-    def as_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d.update(progress=self.progress, remaining_km=self.remaining_km,
-                 eta_minutes=self.eta_minutes, route_km=self.route_km,
-                 silent_minutes=self.silent_minutes,
-                 panel_interval_s=self.panel_interval_s)
-        return d
+    @property
+    def arr_due(self) -> float | None:
+        """Best current idea of when it lands."""
+        return self.first("act_on", "est_on", "sched_on", "est_in",
+                          "sched_in") or self.hint.get("arr")
+
+    @property
+    def landed_at(self) -> float | None:
+        return self.first("act_on", "act_in")
+
+    def live(self, now: float) -> bool:
+        """Is FlightAware's picture of this flight recent enough to trust?"""
+        return (self.fa_flight_id is not None and self.last_ok_at is not None
+                and now - self.last_ok_at < STALE_S)
+
+    def view(self, now: float) -> "View":
+        return View.of(self, now)
 
 
-HUNT_BEFORE_S = 15 * 60           # start looking this early
-HUNT_AFTER_S = 55 * 60            # a heavy delay still gets the window
-HUNT_RADIUS_NM = 45
+@dataclass(frozen=True)
+class View:
+    """What a poster or a dashboard should say about a session right now.
 
-
-
-def _reg_plausible(seen: dict, flight) -> dict | None:
-    """Is this really our leg, or the tail's previous one?
-
-    Two ways the roster's aeroplane can be the wrong aeroplane, and a
-    test for each. It may not have flown our leg yet, in which case it is
-    impossibly far from our departure airport; or it may be the inbound
-    that becomes our aircraft, in which case it is flying TOWARDS that
-    airport rather than away from it. Once the hex is locked the question
-    is settled and both tests step aside.
-
-    Distance is measured from the earliest plausible pushback, not from
-    the timetable: flights do leave early, and clamping at the scheduled
-    time allowed the aircraft barely any distance at all, so a genuinely
-    early departure was rejected as implausible.
+    Separate from the session because it depends on the clock: progress and
+    time-to-go move between FlightAware polls, and the fallback to the
+    schedule is decided at the moment of looking.
     """
-    if flight.hex or not flight.dep_epoch or not flight.origin:
-        return seen
-    lat, lon = seen.get("lat"), seen.get("lon")
-    o = flight.origin
-    if lat is None or lon is None or o.get("lat") is None:
-        return seen
-    earliest = flight.dep_epoch - EARLY_DEPARTURE_S
-    minutes = max(0.0, (time.time() - earliest) / 60.0)
-    reach_nm = HUNT_RADIUS_NM + minutes * 9.0      # ~540 kt, generous
-    away_nm = sources.haversine_nm(o["lat"], o["lon"], lat, lon)
-    if away_nm > reach_nm:
-        return None
-    track = seen.get("track")
-    if track is not None and away_nm > HUNT_RADIUS_NM:
-        # Heading back to where we are meant to leave from: that is the
-        # inbound rotation, not our departure.
-        to_origin = sources.bearing(lat, lon, o["lat"], o["lon"])
-        if abs((track - to_origin + 180) % 360 - 180) < 60:
-            return None
-    return seen
+    phase: str
+    estimated: bool                # True when built from the schedule alone
+    progress: float | None         # 0..1
+    eta_minutes: float | None      # None when unknown or already due
+    overdue: bool                  # airborne, past its estimated landing
+    remaining_km: float | None
+    landed_at: float | None
+    hold_minutes: float | None     # minutes left on the glass after landing
+    delay_minutes: float | None    # departure delay worth mentioning
+    left_gate_at: float | None     # taxiing: pushed back, not yet airborne
+    position: dict[str, Any] | None
+    panel_interval_s: int
 
-def hunt_pick(candidates: list[dict], bearing_deg: float,
-              airline_icao: str | None,
-              type_hint: str | None) -> dict | None:
-    """Choose the aircraft that is this flight, from everything airborne
-    near the origin: right airline prefix on the callsign, climbing, and
-    heading toward the destination; matching the expected airframe type
-    breaks ties. Deliberately picky — a wrong lock is worse than another
-    minute of hunting."""
-    import math as _math
-    best, best_score = None, None
-    for ac in candidates:
-        callsign = (ac.get("flight") or "").strip()
-        if airline_icao and not callsign.startswith(airline_icao):
-            continue
-        alt = ac.get("alt_baro")
-        if not isinstance(alt, (int, float)) or alt > 20_000:
-            continue                      # climbing out, not cruising over
-        if (ac.get("baro_rate") or 0) < 200:
-            continue
-        track = ac.get("track")
-        if track is None:
-            continue
-        off = abs((float(track) - bearing_deg + 180) % 360 - 180)
-        if off > 65:
-            continue
-        score = off - (25 if type_hint and ac.get("t") == type_hint else 0)
-        if best_score is None or score < best_score:
-            best, best_score = ac, score
-    return best
+    @staticmethod
+    def of(s: Session, now: float) -> "View":
+        phase, estimated = s.phase, False
+        start, end = s.t("act_off"), s.arr_due
+        landed_at = s.landed_at
+        if not s.live(now):
+            # FlightAware is silent: read the airline schedule instead, the
+            # way a departures board would.
+            status = str(s.hint.get("status") or "")
+            dep, arr = s.hint.get("dep"), s.hint.get("arr")
+            if phase == SCHEDULED and dep and arr and arr > dep:
+                if status in ("Arrived", "Landed") and now >= arr:
+                    phase, landed_at, estimated = LANDED, arr, True
+                elif status in ("Departed", "EnRoute", "Approaching") \
+                        and now >= dep:
+                    phase, start, end, estimated = AIRBORNE, dep, arr, True
+            elif phase == AIRBORNE:
+                estimated = True
+
+        progress = eta = remaining = None
+        overdue = False
+        if phase == LANDED:
+            progress = 1.0
+        elif phase == AIRBORNE:
+            if start and end and end > start:
+                progress = (now - start) / (end - start)
+                overdue = now >= end
+                eta = None if overdue else (end - now) / 60
+            elif s.progress_percent is not None:
+                progress = s.progress_percent / 100
+            if progress is not None:
+                progress = min(max(progress, 0.02), 0.98)
+        if progress is not None and s.route_km:
+            remaining = s.route_km * (1 - progress)
+
+        hold = None
+        if phase == LANDED and landed_at:
+            hold = max(0.0, (landed_at + HOLD_S - now) / 60)
+
+        delay = None
+        if phase == SCHEDULED and s.t("sched_out") and s.t("est_out"):
+            late = (s.t("est_out") - s.t("sched_out")) / 60
+            delay = late if late >= 10 else None
+        left_gate = s.t("act_out") if phase == SCHEDULED else None
+
+        pos = s.position
+        if pos and (estimated or phase != AIRBORNE
+                    or now - (pos.get("ts") or 0) > STALE_S):
+            pos = None             # numbers that old would be made up
+
+        return View(phase=phase, estimated=estimated, progress=progress,
+                    eta_minutes=eta, overdue=overdue, remaining_km=remaining,
+                    landed_at=landed_at, hold_minutes=hold,
+                    delay_minutes=delay, left_gate_at=left_gate, position=pos,
+                    panel_interval_s=_panel_interval(phase, s, eta, now))
 
 
-# AeroAPI identification: authoritative flight -> tail/ident, consulted
-# sparingly. The monthly budget is enforced HERE, not trusted to the
-# billing portal: identification-only, a handful of calls per flight,
-# hard-stopped at a count that cannot reach the plan's $5 of credit.
-FA_URL = "https://aeroapi.flightaware.com/aeroapi/flights/"
-FA_MONTHLY_BUDGET = 100
-FA_PER_FLIGHT = 6
-FA_WITH_REG = 1           # the schedule already named a tail: confirm once
-EARLY_DEPARTURE_S = 30 * 60   # how early a scheduled flight can plausibly go
-FA_SPACING_S = 600
+def _panel_interval(phase: str, s: Session, eta: float | None,
+                    now: float) -> int:
+    """How long a frame should sleep before showing this flight again.
+
+    A panel refresh costs battery and a cruising aeroplane moves a
+    centimetre along the bar in half an hour, so cruise is cheap. The ends
+    are where something happens: the take-off, and the last 45 minutes.
+    """
+    if phase == LANDED:
+        return 10 * 60
+    if phase == SCHEDULED:
+        off = s.off_due
+        # About to go (or late): look often enough to catch the take-off.
+        if off and off - 20 * 60 <= now <= off + 90 * 60:
+            return 5 * 60
+        return 15 * 60
+    since_off = now - s.t("act_off") if s.t("act_off") else None
+    if since_off is not None and since_off < 20 * 60:
+        return 5 * 60
+    if eta is None:
+        return 10 * 60           # overdue or unknown: stay attentive
+    if eta < 45:
+        return 5 * 60
+    if eta < 120:
+        return 15 * 60
+    return 30 * 60
 
 
-def _fa_pick(items: list[dict], now_epoch: float) -> dict | None:
-    """AeroAPI returns yesterday's, today's, and tomorrow's instance of a
-    flight number; pick the one actually flying, else nearest to now."""
-    import datetime as _dt
-    flying = [f for f in items if f.get("actual_off")
-              and not f.get("actual_on")]
+# -- deciding ---------------------------------------------------------------
+
+def pick_instance(flights: list[dict], *, hint_dep: float | None,
+                  origin: str | None, destination: str | None,
+                  date: str | None, now: float) -> tuple[dict | None, str]:
+    """Choose the dated flight this session is about.
+
+    A flight number flies every day and FlightAware returns several days of
+    it, sometimes two legs of it. With a departure time from the list, the
+    nearest scheduled departure wins and must be within twelve hours (daily
+    flights are a day apart, so a delay can never tip it onto the wrong
+    day). With only a date, the flight must leave on that date by the
+    departure airport's own calendar. With neither (a flight typed into the
+    dashboard), the one in the air now wins, then the next to leave.
+    """
+    def sched(f: dict) -> float | None:
+        return (flightaware.epoch(f.get("scheduled_out"))
+                or flightaware.epoch(f.get("scheduled_off")))
+
+    def code(f: dict, side: str) -> str:
+        return str((f.get(side) or {}).get("code_iata") or "").upper()
+
+    usable = [f for f in flights if f.get("fa_flight_id") and sched(f)
+              and not f.get("position_only")]
+    if not usable:
+        return None, "FlightAware lists no flights for this number"
+
+    def route_score(f: dict) -> int:
+        score = 0
+        if origin and code(f, "origin") == origin.upper():
+            score += 1
+        if destination and code(f, "destination") == destination.upper():
+            score += 1
+        return score
+
+    best_route = max(route_score(f) for f in usable)
+    pool = [f for f in usable if route_score(f) == best_route]
+    wanted = sum(1 for x in (origin, destination) if x)
+    route_note = ("" if best_route == wanted else
+                  f"; route differs from the list ({origin}-{destination})")
+
+    if hint_dep:
+        best = min(pool, key=lambda f: abs(sched(f) - hint_dep))
+        gap = abs(sched(best) - hint_dep)
+        if gap > 12 * 3600:
+            return None, (f"nearest listed departure is "
+                          f"{gap / 3600:.0f}h from the expected time")
+        return best, f"scheduled {gap / 60:.0f} min from the list's time" + route_note
+
+    if date:
+        def local_date(f: dict) -> str:
+            tz = (f.get("origin") or {}).get("timezone")
+            try:
+                zone = ZoneInfo(tz) if tz else timezone.utc
+            except (KeyError, ValueError):
+                zone = timezone.utc
+            return datetime.fromtimestamp(sched(f), zone).date().isoformat()
+        same_day = [f for f in pool if local_date(f) == date]
+        if not same_day:
+            return None, f"no departure listed on {date}"
+        best = min(same_day, key=sched)
+        return best, f"departs on {date}" + route_note
+
+    flying = [f for f in pool if f.get("actual_off") and not f.get("actual_on")
+              and not f.get("cancelled")]
     if flying:
-        return flying[0]
-    def dist(f):
-        stamp = f.get("scheduled_off") or f.get("scheduled_out")
-        if not stamp:
-            return float("inf")
-        try:
-            t = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-            return abs(t.timestamp() - now_epoch)
-        except ValueError:
-            return float("inf")
-    best = min(items, key=dist, default=None)
-    return best if best is not None and dist(best) < 8 * 3600 else None
+        return max(flying, key=sched), "in the air now"
+    upcoming = [f for f in pool if sched(f) >= now - 3600
+                and not f.get("actual_on") and not f.get("cancelled")]
+    if upcoming:
+        best = min(upcoming, key=sched)
+        if sched(best) - now <= 24 * 3600:
+            return best, "next departure"
+    return None, "nothing flying now or leaving in the next 24 hours"
 
 
-def _fa_budget_spend(cache_dir: Path) -> bool:
-    """One unit off this month's budget; False when exhausted."""
-    import datetime as _dt
-    path = cache_dir / "aeroapi_budget.json"
-    month = _dt.date.today().strftime("%Y-%m")
-    state = {"month": month, "calls": 0}
-    try:
-        loaded = json.loads(path.read_text())
-        if loaded.get("month") == month:
-            state = loaded
-    except (OSError, json.JSONDecodeError):
-        pass
-    if state["calls"] >= FA_MONTHLY_BUDGET:
+def apply_flight(s: Session, fa: dict, now: float) -> list[str]:
+    """Fold one FlightAware flight record into the session. Returns the
+    things worth writing in the event log: every change of substance."""
+    notes: list[str] = []
+    s.last_ok_at = now
+    s.failures = 0
+
+    def setv(attr: str, value: Any, say: str | None = None) -> None:
+        if value in (None, "") or getattr(s, attr) == value:
+            return
+        old = getattr(s, attr)
+        setattr(s, attr, value)
+        if say:
+            notes.append(f"{say}: {old} -> {value}" if old else f"{say}: {value}")
+
+    setv("ident_iata", fa.get("ident_iata"))
+    setv("ident_icao", fa.get("ident_icao") or fa.get("ident"))
+    setv("airline_icao", fa.get("operator_icao") or fa.get("operator"))
+    setv("registration", fa.get("registration"), "aircraft")
+    setv("aircraft_type", fa.get("aircraft_type"), "type")
+    setv("gate_origin", fa.get("gate_origin"), "departure gate")
+    setv("terminal_origin", fa.get("terminal_origin"))
+    setv("gate_destination", fa.get("gate_destination"), "arrival gate")
+    setv("terminal_destination", fa.get("terminal_destination"))
+    setv("fa_status", fa.get("status"), "status")
+    if fa.get("route_distance"):
+        s.route_km = round(float(fa["route_distance"]) * MILE_KM, 1)
+    if fa.get("progress_percent") is not None:
+        s.progress_percent = int(fa["progress_percent"])
+
+    for side in ("origin", "destination"):
+        ap = fa.get(side) or {}
+        if not ap.get("code_iata") and not ap.get("code"):
+            continue
+        new = {"iata": ap.get("code_iata") or ap.get("code"),
+               "city": ap.get("city"), "name": ap.get("name"),
+               "tz": ap.get("timezone")}
+        old = getattr(s, side)
+        if old != new:
+            if old and old.get("iata") != new["iata"]:
+                notes.append(f"{side} changed: {old.get('iata')} -> {new['iata']}")
+            setattr(s, side, new)
+
+    for key in TIME_KEYS:
+        kind, _, event = key.partition("_")
+        value = flightaware.epoch(fa.get(f"{_FA_TIME[kind]}_{event}"))
+        if value is None:
+            continue
+        old = s.times.get(key)
+        if old is None or abs(old - value) >= 60:
+            s.times[key] = value
+            if kind == "act" or (old is not None and abs(old - value) >= 300):
+                was = f" (was {_hm(old)})" if old is not None else ""
+                notes.append(f"{key} {_hm(value)}{was}")
+
+    if s.visible_from is None and s.dep_due:
+        s.visible_from = s.dep_due - TAKEOVER_S
+
+    if fa.get("cancelled") and not s.cancelled:
+        s.cancelled = True
+        notes.append("cancelled by the airline")
+    if fa.get("diverted") and not s.diverted:
+        s.diverted = True
+        notes.append("diverted")
+
+    off, on = s.t("act_off"), s.landed_at
+    if on is not None and off is not None and on < off:
+        # Never seen, but cheap to refuse: a landing before the take-off
+        # would otherwise end the session on the spot.
+        notes.append("ignored a landing time earlier than the take-off")
+        on = None
+    new_phase = LANDED if on is not None else AIRBORNE if off is not None \
+        else SCHEDULED
+    order = (SCHEDULED, AIRBORNE, LANDED)
+    if order.index(new_phase) < order.index(s.phase):
+        notes.append(f"FlightAware now reports {new_phase}; keeping {s.phase}")
+    elif new_phase != s.phase:
+        why = {AIRBORNE: f"took off {_hm(off)}",
+               LANDED: f"landed {_hm(on)}"}[new_phase]
+        notes.append(f"phase {s.phase} -> {new_phase}: {why}")
+        s.phase = new_phase
+        if new_phase == LANDED and off and on and fa.get("filed_ete") \
+                and (on - off) < 0.5 * float(fa["filed_ete"]) \
+                and not s.diverted:
+            notes.append("warning: landed in under half the filed flight time")
+    return notes
+
+
+def apply_position(s: Session, pos: dict, now: float) -> list[str]:
+    last = pos.get("last_position") or {}
+    if last.get("latitude") is None or last.get("longitude") is None:
+        return []
+    alt = last.get("altitude")
+    s.position = {
+        "lat": float(last["latitude"]), "lon": float(last["longitude"]),
+        "alt_ft": float(alt) * 100 if isinstance(alt, (int, float)) else None,
+        "gs": float(last["groundspeed"])
+        if isinstance(last.get("groundspeed"), (int, float)) else None,
+        "heading": last.get("heading"),
+        "change": last.get("altitude_change"),      # "C", "D" or "-"
+        "ts": flightaware.epoch(last.get("timestamp")) or now,
+    }
+    s.last_position_at = now
+    return []
+
+
+def end_reason(s: Session, now: float) -> str | None:
+    """Should this session be over? The reason, or None to carry on.
+
+    These are the hard stops. Whatever else goes wrong (no data, a
+    cancelled flight, an airline that never reports a landing) one of them
+    is reached, so a session cannot outlive its flight by more than a few
+    hours.
+    """
+    if s.cancelled:
+        return "cancelled"
+    if s.phase == LANDED:
+        landed = s.landed_at or now
+        return "landed" if now - landed >= HOLD_S else None
+    if s.phase == AIRBORNE:
+        due = s.arr_due
+        if due and now - due > NEVER_LANDED_S:
+            return "no landing reported 3h after it was due"
+        return None
+    # SCHEDULED
+    arr = s.hint.get("arr")
+    status = str(s.hint.get("status") or "")
+    if not s.live(now) and arr and status in ("Arrived", "Landed") \
+            and now - arr >= HOLD_S:
+        return "landed (airline schedule; FlightAware silent)"
+    due = s.off_due
+    if s.fa_flight_id is None:
+        # Measured from the arrival when the list has one: with no
+        # FlightAware at all, a long-haul shown from the schedule must be
+        # allowed to finish.
+        if due and now - (arr or due) > NEVER_FOUND_S:
+            return "FlightAware never listed it"
+        if not due and now - s.created_at > UNDATED_S:
+            return "FlightAware never listed it"
+        return None
+    if due and now - due > NEVER_LEFT_S:
+        return "no take-off reported 24h after it was due"
+    return None
+
+
+def status_interval(s: Session, now: float) -> int:
+    """Seconds between FlightAware status calls for this session.
+
+    Each call costs money, so the cadence follows what can change: little
+    while it waits at the gate or cruises, a lot around take-off and
+    landing.
+    """
+    if s.fa_flight_id is None:
+        # Not pinned yet. FlightAware lists a flight about two days ahead,
+        # so a miss this close to departure is unusual: retry, but slowly.
+        return 15 * 60 if s.lookups < 4 else 60 * 60
+    if s.phase == LANDED:
+        return 24 * 3600                       # nothing left to learn
+    if s.phase == SCHEDULED:
+        off = s.off_due
+        if off and now >= off - 30 * 60:
+            # Due any minute. A long delay with no revised estimate must
+            # not turn into hours of five-minute calls.
+            return 5 * 60 if now < off + 60 * 60 else 15 * 60
+        return 20 * 60
+    since_off = now - (s.t("act_off") or now)
+    due = s.arr_due
+    eta = due - now if due else None
+    if since_off < 20 * 60:
+        return 5 * 60
+    if eta is None:
+        return 15 * 60
+    if eta < -60 * 60:
+        return 15 * 60                         # long overdue: ease off
+    if eta < 45 * 60:
+        return 5 * 60
+    if eta < 120 * 60:
+        return 10 * 60
+    return 30 * 60
+
+
+POSITION_MIN_S = 10 * 60
+
+
+def position_due(s: Session, now: float) -> bool:
+    if s.phase != AIRBORNE or s.fa_flight_id is None:
         return False
-    state["calls"] += 1
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state))
-    os.replace(tmp, path)
-    return True
+    if s.last_position_at is None:
+        return True
+    return now - s.last_position_at >= max(POSITION_MIN_S,
+                                           status_interval(s, now)) - 30
 
 
-class Tracker:
-    def __init__(self, data_dir: Path, cache_dir: Path, user_agent: str,
-                 fa_key: str | None = None):
-        self.path = data_dir / "tracking.json"
-        self.cache_dir = cache_dir
-        self.user_agent = user_agent
-        self.fa_key = fa_key or os.environ.get("FLIGHTAWARE_API_KEY", "")
+def _hm(epoch: float | None) -> str:
+    if epoch is None:
+        return "?"
+    return time.strftime("%H:%MZ", time.gmtime(epoch))
 
-    # -- persistence ------------------------------------------------------
 
-    def load(self) -> Flight | None:
-        if not self.path.exists():
-            return None
+# -- storage ----------------------------------------------------------------
+
+class Store:
+    """Sessions on disk. One writer (the renderer's engine); the web
+    process only creates and removes whole sessions."""
+
+    def __init__(self, data_dir: Path, echo: Callable[[str], None] | None = None):
+        self.root = Path(data_dir) / "tracking"
+        self.active_dir = self.root / "active"
+        self.archive_dir = self.root / "archive"
+        self.echo = echo
+
+    def folder(self, key: str) -> Path:
+        if not _KEY_RE.match(key):
+            raise ValueError(f"bad session key {key!r}")
+        return self.active_dir / key
+
+    def load(self, key: str) -> Session | None:
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            return Flight(**raw)
-        except (json.JSONDecodeError, TypeError, ValueError):
+            raw = json.loads((self.folder(key) / "state.json")
+                             .read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+        known = {f.name for f in fields(Session)}
+        try:
+            return Session(**{k: v for k, v in raw.items() if k in known})
+        except TypeError:
             return None
 
-    def save(self, flight: Flight) -> None:
-        # Atomic: the renderer and the web server both write this file, and a
-        # torn write loses the tracked flight entirely.
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(flight)), encoding="utf-8")
-        os.replace(tmp, self.path)
+    def active(self) -> list[Session]:
+        if not self.active_dir.is_dir():
+            return []
+        out = []
+        for path in sorted(self.active_dir.iterdir()):
+            session = self.load(path.name) if path.is_dir() else None
+            if session is not None:
+                out.append(session)
+        return out
 
-    def clear(self) -> None:
-        self.path.unlink(missing_ok=True)
+    def create(self, s: Session) -> None:
+        self.folder(s.key).mkdir(parents=True, exist_ok=True)
+        self.save(s)
 
-    # -- lifecycle --------------------------------------------------------
+    def save(self, s: Session) -> bool:
+        """Write the state. Refuses when the session's folder is gone: it
+        was stopped from the dashboard while this pass was working on it,
+        and writing would bring it back."""
+        folder = self.folder(s.key)
+        if not folder.is_dir():
+            return False
+        tmp = folder / "state.tmp"
+        tmp.write_text(json.dumps(asdict(s)), encoding="utf-8")
+        os.replace(tmp, folder / "state.json")
+        return True
 
-    def start(self, query: str) -> tuple[Flight | None, str]:
-        """Resolve a flight number and begin tracking. Returns (flight, message)."""
-        query = query.strip().upper().replace(" ", "")
-        if not query:
-            return None, "Enter a flight number, for example BA117."
+    def raw_dir(self, s: Session) -> Path:
+        return self.folder(s.key) / "raw"
 
-        enricher = sources.Enricher(self.cache_dir, self.user_agent)
-        route = enricher.route(query)
-        enricher.save()
-        if not route:
-            return None, (f"No route on file for {query}. Try the airline's own "
-                          "code (BA117), or check the flight is operating today.")
+    def event(self, s: Session, text: str, now: float | None = None) -> None:
+        now = now or time.time()
+        line = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+                "flight": s.label, "phase": s.phase, "event": text}
+        try:
+            folder = self.folder(s.key)
+            if folder.is_dir():
+                with (folder / "events.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(line) + "\n")
+        except OSError:
+            pass
+        if self.echo:
+            self.echo(f"tracking {s.label} [{s.key}]: {text}")
 
-        origin = _airport(route.get("origin"))
-        destination = _airport(route.get("destination"))
-        if not (origin and destination):
-            return None, f"{query} resolved, but without usable airport coordinates."
+    def end(self, s: Session, reason: str, now: float | None = None) -> None:
+        """Close a session and file it under archive/, events and raw
+        answers included, so a flight can be examined long after."""
+        now = now or time.time()
+        s.ended_at, s.end_reason = now, reason
+        self.event(s, f"ended: {reason}", now)
+        self.save(s)
+        folder = self.folder(s.key)
+        if not folder.is_dir():
+            return
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+        name = re.sub(r"[^A-Za-z0-9]", "", s.label) or "flight"
+        os.replace(folder, self.archive_dir / f"{stamp}-{name}-{s.key}")
+        self._prune()
 
-        flight = Flight(
-            query=query,
-            callsign=route.get("callsign_icao") or route.get("callsign") or query,
-            callsign_iata=route.get("callsign_iata"),
-            airline=(route.get("airline") or {}).get("name"),
-            airline_icao=(route.get("airline") or {}).get("icao"),
-            origin=origin,
-            destination=destination,
-            started_at=time.time(),
-        )
-        self.save(flight)
-        return flight, (f"Tracking {flight.callsign_iata or flight.callsign}: "
-                        f"{origin['iata']} to {destination['iata']}.")
+    def _prune(self, keep: int = 60) -> None:
+        old = sorted(p for p in self.archive_dir.iterdir() if p.is_dir())
+        for path in old[:-keep]:
+            shutil.rmtree(path, ignore_errors=True)
 
-    def poll(self) -> Flight | None:
-        """Refresh the tracked flight. Returns None when nothing is tracked."""
-        flight = self.load()
-        if flight is None:
-            return None
+    def archived(self, limit: int = 10) -> list[Path]:
+        if not self.archive_dir.is_dir():
+            return []
+        return sorted(p for p in self.archive_dir.iterdir()
+                      if p.is_dir())[-limit:]
 
-        if flight.status == EXPIRED:
-            self.clear()
-            return None
 
-        # Give up on a flight that never appeared.
-        if (flight.last_seen is None
-                and time.time() - flight.started_at > STALE_HOURS * 3600):
-            self.clear()
-            return None
+# -- the engine -------------------------------------------------------------
 
-        seen = None
-        if flight.hex:
-            # Locked on: the hex is authoritative for the rest of the leg.
-            raw = sources._get(
-                f"https://api.adsb.lol/v2/hex/{flight.hex}",
-                self.user_agent, attempts=2)
-            if raw and raw.get("ac"):
-                seen = raw["ac"][0]
-        if seen is None:
-            raw = sources._get(
-                f"https://api.adsb.lol/v2/callsign/{flight.callsign}",
-                self.user_agent, attempts=2)
-            if raw and raw.get("ac"):
-                seen = raw["ac"][0]
-        # The schedule's tail is a ROSTER, published hours ahead; aircraft
-        # get swapped. One paid confirmation at flight time catches the
-        # swap and the real callsign, so spend it only when ADS-B has not
-        # already found the aeroplane by itself — which it usually has.
-        # With a tail in hand that is worth exactly one call; with nothing
-        # to go on, the old allowance stands.
-        fa_cap = FA_PER_FLIGHT if not flight.registration else FA_WITH_REG
-        if (seen is None and self.fa_key and flight.hex is None
-                and flight.dep_epoch
-                and -HUNT_BEFORE_S < time.time() - flight.dep_epoch
-                < HUNT_AFTER_S
-                and flight.fa_tries < fa_cap
-                and (flight.fa_last is None
-                     or time.time() - flight.fa_last > FA_SPACING_S)
-                and _fa_budget_spend(self.cache_dir)):
-            # Ask FlightAware once in a while who is actually flying this
-            # number; the tail feeds the registration rung right below.
-            flight.fa_tries += 1
-            flight.fa_last = time.time()
-            raw = sources._get(FA_URL + flight.query, self.user_agent,
-                               attempts=1,
-                               headers={"x-apikey": self.fa_key})
-            pick = _fa_pick((raw or {}).get("flights") or [], time.time())
-            if pick is not None:
-                reg = pick.get("registration")
-                if reg:
-                    if flight.registration and reg != flight.registration:
-                        print(f"tracking {flight.query}: aircraft swapped, "
-                              f"{flight.registration} -> {reg}", flush=True)
-                    flight.registration = reg
-                    flight.reg_observed = True
-                if pick.get("ident_icao"):
-                    flight.callsign = pick["ident_icao"]
-        if (seen is None and flight.registration
-                and (flight.dep_epoch is None
-                     or time.time() >= flight.dep_epoch - EARLY_DEPARTURE_S)):
-            # Airlines often fly a number under an operational callsign the
-            # route database cannot predict (BAW588 flew unseen to Milan;
-            # THY1986 to Istanbul likewise). The tail is unambiguous when
-            # the schedule discloses it, so hunt by registration next.
-            #
-            # But ONLY from its own departure onwards. A tail is rostered
-            # across a whole day, so before this leg pushes back it is
-            # somewhere else entirely: G-TTNL, due to fly Venice-Heathrow
-            # at 17:05, was found mid-Pyrenees at FL390 flying BAW450 from
-            # Barcelona, and the frame proudly showed the Venice flight
-            # airborne twenty minutes before it left the gate.
-            raw = sources._get(
-                f"https://api.adsb.lol/v2/reg/{flight.registration}",
-                self.user_agent, attempts=1)
-            cand = (raw or {}).get("ac") or []
-            seen = _reg_plausible(cand[0], flight) if cand else None
-        if (seen is None and flight.hex is None and flight.origin
-                and flight.destination and flight.dep_epoch
-                and -HUNT_BEFORE_S < time.time() - flight.dep_epoch
-                < HUNT_AFTER_S):
-            # Departure-window hunt: the callsign may be unpredictable
-            # (THY1986 flew to Istanbul unseen), but only one climbing
-            # aircraft with this airline's prefix leaves this origin
-            # toward this destination around this time. Lock its hex.
-            o, d = flight.origin, flight.destination
-            raw = sources._get(
-                "https://api.adsb.lol/v2/lat/{:.4f}/lon/{:.4f}/dist/{}".format(
-                    o["lat"], o["lon"], HUNT_RADIUS_NM),
-                self.user_agent, attempts=1)
-            pick = hunt_pick(
-                (raw or {}).get("ac") or [],
-                sources.bearing(o["lat"], o["lon"], d["lat"], d["lon"]),
-                flight.airline_icao, flight.type_hint)
-            if pick is not None:
-                flight.hex = (pick.get("hex") or "").strip().lower() or None
-                real = (pick.get("flight") or "").strip()
-                if real:
-                    flight.callsign = real
-                seen = pick
+def row_key(row_id: int) -> str:
+    return f"row{int(row_id)}"
 
-        now = time.time()
-        if seen is not None:
-            alt = seen.get("alt_baro")
-            on_ground = not isinstance(alt, (int, float))
-            flight.last_seen = now
-            observed_reg = (seen.get("r") or "").strip()
-            if observed_reg:
-                flight.registration = observed_reg
-                flight.reg_observed = True
-            flight.type = (seen.get("t") or "").strip() or flight.type
-            if seen.get("lat") is not None:
-                flight.position = {
-                    "lat": float(seen["lat"]),
-                    "lon": float(seen["lon"]),
-                    "alt_ft": None if on_ground else float(alt),
-                    "gs": _f(seen.get("gs")),
-                    "track": _f(seen.get("track")),
-                    "vs": _f(seen.get("baro_rate")),
-                }
-                point = [round(float(seen["lat"]), 3), round(float(seen["lon"]), 3)]
-                if not flight.history or flight.history[-1] != point:
-                    flight.history.append(point)
-                    flight.history = flight.history[-400:]
 
-            if on_ground and flight.status in (AIRBORNE, OUT_OF_RANGE):
-                flight.status, flight.landed_at = LANDED, now
-            elif not on_ground:
-                flight.status = AIRBORNE
+def manual_key(tenant_id: str) -> str:
+    return f"manual-{tenant_id}".lower()
+
+
+def row_hint(row: dict) -> dict[str, Any]:
+    """What a flight-list row contributes to a session."""
+    from .schedule import arr_instant, dep_instant
+    dep, arr = dep_instant(row), arr_instant(row)
+    return {
+        "dep": dep.timestamp() if dep else None,
+        "arr": arr.timestamp() if arr else None,
+        "date": row.get("date"),
+        "origin": (row.get("origin") or "").upper() or None,
+        "destination": (row.get("destination") or "").upper() or None,
+        "origin_city": row.get("origin_city"),
+        "destination_city": row.get("destination_city"),
+        "status": row.get("airline_status"),
+        "airline": row.get("airline_name"),
+    }
+
+
+class Engine:
+    """Starts, advances and ends sessions. Runs in the renderer, once per
+    pass, and is the only thing that talks to FlightAware about a flight
+    in progress."""
+
+    def __init__(self, store: Store, client: flightaware.Client,
+                 registry=None):
+        self.store = store
+        self.client = client
+        self.registry = registry
+
+    # -- one pass ---------------------------------------------------------
+
+    def run(self, now: float | None = None) -> None:
+        now = now or time.time()
+        if self.registry is not None:
+            self._sync_rows(now)
+        for session in self.store.active():
+            try:
+                self.step(session, now)
+            except Exception as exc:        # one flight must not stop the rest
+                self.store.event(session, f"error: {exc!r}", now)
+
+    def _sync_rows(self, now: float) -> None:
+        """Open a session for each listed flight whose time has come, keep
+        the sessions' hints in step with the list, and close the ones whose
+        row was removed."""
+        rows: dict[int, dict] = {}
+        for tenant in self.registry.tenants():
+            for row in self.registry.flights_for(tenant["id"]):
+                rows[row["id"]] = row
+                key = row_key(row["id"])
+                session = self.store.load(key)
+                if session is not None:
+                    hint = row_hint(row)
+                    if hint != session.hint:
+                        session.hint = hint
+                        self.store.save(session)
+                    if row["status"] != "tracking":
+                        self.registry.flight_set_status(row["id"], "tracking")
+                    continue
+                if row["status"] == "tracking":
+                    # Its session is gone without closing the row (a crash,
+                    # a wiped data folder). It was flown; say so.
+                    self.registry.flight_set_status(row["id"], "done")
+                    continue
+                self._maybe_open(tenant, row, now)
+        for session in self.store.active():
+            if session.row_id is not None and session.row_id not in rows:
+                self.store.end(session, "removed from the flight list", now)
+
+    def _maybe_open(self, tenant: dict, row: dict, now: float) -> None:
+        hint = row_hint(row)
+        cancelled = str(row.get("airline_status") or "").startswith("Cancel")
+        dep, arr = hint["dep"], hint["arr"]
+        try:
+            today = datetime.now(ZoneInfo(tenant["tz"])).date()
+        except (KeyError, ValueError):
+            today = datetime.now().date()
+        try:
+            day = datetime.fromisoformat(row["date"]).date()
+        except (TypeError, ValueError):
+            return
+        over = (now > (arr or dep) + NEVER_FOUND_S) if dep \
+            else (today - day).days > 1
+        if over:
+            self.registry.flight_set_status(row["id"], "missed")
+            return
+        if cancelled:
+            return
+        if dep:
+            due = now >= dep - TAKEOVER_S
+            visible = dep - TAKEOVER_S
         else:
-            silent = (now - flight.last_seen) / 60 if flight.last_seen else 0
-            if flight.status in (AIRBORNE, OUT_OF_RANGE) and silent > SILENCE_MINUTES:
-                # Vanishing low and near the destination is an arrival. Vanishing
-                # at cruise over water is a coverage gap, and must not be
-                # confused with one.
-                near = (flight.remaining_km is not None
-                        and flight.remaining_km < ARRIVAL_KM)
-                low = ((flight.position or {}).get("alt_ft") or 1e9) < ARRIVAL_ALT_FT
-                if near and low:
-                    flight.status, flight.landed_at = LANDED, flight.last_seen
+            # No departure time on the list: open quietly a day ahead and
+            # let FlightAware supply the time. Frames stay on the board
+            # until it does.
+            due = (day - today).days <= 1
+            visible = None
+        if not due:
+            return
+        session = Session(key=row_key(row["id"]), flight_no=row["flight_no"],
+                          owner=tenant["id"], created_at=now,
+                          row_id=row["id"], visible_from=visible, hint=hint)
+        self.store.create(session)
+        self.registry.flight_set_status(row["id"], "tracking")
+        when = f"departs {_hm(dep)}" if dep else f"dated {row['date']}, no time yet"
+        self.store.event(session, f"opened from the flight list ({when})", now)
+
+    # -- one session ------------------------------------------------------
+
+    def step(self, s: Session, now: float) -> None:
+        """Advance one session: ask FlightAware if it is time to, fold the
+        answer in, and end the session if it is over."""
+        due = (s.last_try_at is None
+               or now - s.last_try_at >= status_interval(s, now) - 30)
+        if due and self.client.enabled:
+            s.last_try_at = now
+            if s.fa_flight_id is None:
+                self._pin(s, now)
+            else:
+                self._refresh(s, now)
+        if position_due(s, now) and self.client.enabled:
+            if self.client.essential_only():
+                if s.position is not None or s.last_position_at is None:
+                    self.store.event(
+                        s, "positions paused: FlightAware budget nearly "
+                           "spent this month", now)
+                    s.position, s.last_position_at = None, now
+            else:
+                pos = self.client.position(s.fa_flight_id, flight=s.label,
+                                           save_to=self.store.raw_dir(s))
+                if pos is not None:
+                    apply_position(s, pos, now)
                 else:
-                    flight.status = OUT_OF_RANGE
+                    s.last_position_at = now    # do not retry every pass
+        reason = end_reason(s, now)
+        if reason:
+            self._finish(s, reason, now)
+            return
+        self.store.save(s)
 
-        if (flight.status == LANDED and flight.landed_at
-                and (now - flight.landed_at) / 60 > HOLD_MINUTES):
-            flight.status = EXPIRED
+    def _pin(self, s: Session, now: float) -> None:
+        ident = unpad_callsign(s.flight_no) or s.flight_no
+        dep = s.hint.get("dep")
+        if dep:
+            start, end = dep - 12 * 3600, dep + 12 * 3600
+        elif s.hint.get("date"):
+            day = datetime.fromisoformat(s.hint["date"]).replace(
+                tzinfo=timezone.utc).timestamp()
+            start, end = day - 14 * 3600, day + 38 * 3600
+        else:
+            start, end = now - 20 * 3600, now + 24 * 3600
+        end = min(end, now + 47 * 3600)       # FlightAware's own limit
+        start = max(start, now - 9 * 86400)
+        s.lookups += 1
+        found = self.client.lookup(ident, start, end, flight=s.label,
+                                   save_to=self.store.raw_dir(s))
+        if found is None:
+            s.failures += 1
+            self.store.event(s, "FlightAware lookup failed "
+                                f"(attempt {s.lookups}); see the API log", now)
+            return
+        pick, why = pick_instance(
+            found, hint_dep=dep, origin=s.hint.get("origin"),
+            destination=s.hint.get("destination"),
+            date=None if dep else s.hint.get("date"), now=now)
+        if pick is None:
+            self.store.event(s, f"not pinned: {why} "
+                                f"({len(found)} candidates)", now)
+            return
+        s.fa_flight_id = pick["fa_flight_id"]
+        self.store.event(s, f"pinned to {s.fa_flight_id}: {why}", now)
+        for note in apply_flight(s, pick, now):
+            self.store.event(s, note, now)
 
-        self.save(flight)
-        return None if flight.status == EXPIRED else flight
+    def _refresh(self, s: Session, now: float) -> None:
+        fa = self.client.flight(s.fa_flight_id, flight=s.label,
+                                save_to=self.store.raw_dir(s))
+        if not fa:
+            s.failures += 1
+            if s.failures in (1, 3, 10):
+                what = ("FlightAware no longer lists this flight id"
+                        if fa == {} else "FlightAware call failed")
+                self.store.event(s, f"{what} ({s.failures} in a row); "
+                                    "carrying on from the schedule", now)
+            return
+        for note in apply_flight(s, fa, now):
+            self.store.event(s, note, now)
+
+    def _finish(self, s: Session, reason: str, now: float) -> None:
+        if self.registry is not None and s.row_id is not None:
+            flown = s.phase != SCHEDULED or reason.startswith("landed")
+            self.registry.flight_set_status(
+                s.row_id, "done" if flown else "missed")
+            if flown:
+                self._write_back(s)
+        self.store.end(s, reason, now)
+
+    def _write_back(self, s: Session) -> None:
+        """Leave the finished flight's real tail and status on its row."""
+        fields_: dict[str, Any] = {}
+        if s.registration:
+            fields_["registration"] = s.registration
+        if s.landed_at:
+            fields_["airline_status"] = "Arrived"
+        if fields_:
+            self.registry.flight_refresh(s.row_id, fields_, time.time())
+
+    # -- started and stopped by people ------------------------------------
+
+    def start_manual(self, tenant_id: str, flight_no: str,
+                     now: float | None = None) -> tuple[Session | None, str]:
+        """Track a flight typed into the dashboard, on that tenant's frame
+        only. Pinned before the session exists, so a number FlightAware
+        does not know never reaches a frame."""
+        now = now or time.time()
+        ident = (flight_no or "").strip().upper().replace(" ", "")
+        if not _IDENT_RE.match(ident):
+            return None, "Enter a flight number, for example BA117."
+        if not self.client.enabled:
+            return None, "Live tracking needs a FlightAware API key."
+        ident = unpad_callsign(ident) or ident
+        key = manual_key(tenant_id)
+        old = self.store.load(key)
+        if old is not None:
+            self.store.end(old, f"replaced by {ident}", now)
+        found = self.client.lookup(ident, now - 20 * 3600, now + 24 * 3600,
+                                   flight=ident)
+        if found is None:
+            return None, ("FlightAware could not be reached (or this "
+                          "month's budget is spent). Try again shortly.")
+        pick, why = pick_instance(found, hint_dep=None, origin=None,
+                                  destination=None, date=None, now=now)
+        if pick is None:
+            return None, f"{ident}: {why}."
+        s = Session(key=key, flight_no=ident, owner=tenant_id, created_at=now,
+                    manual=True, visible_from=now, last_try_at=now, lookups=1,
+                    fa_flight_id=pick["fa_flight_id"])
+        self.store.create(s)
+        self.store.event(s, f"started from the dashboard; pinned to "
+                            f"{s.fa_flight_id}: {why}", now)
+        for note in apply_flight(s, pick, now):
+            self.store.event(s, note, now)
+        self.store.save(s)
+        o, d = s.place("origin")["iata"], s.place("destination")["iata"]
+        return s, f"Tracking {s.label}: {o} to {d}."
+
+    def stop(self, key: str, reason: str,
+             now: float | None = None) -> bool:
+        s = self.store.load(key)
+        if s is None:
+            return False
+        self._finish(s, reason, now or time.time())
+        return True
 
 
-def _airport(raw: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not raw:
+# -- which session a frame shows ---------------------------------------------
+
+def for_tenant(store: Store, registry, tenant: dict,
+               now: float | None = None) -> Session | None:
+    """The session this tenant's frames should show now, or None.
+
+    A flight typed into this tenant's dashboard comes first. Otherwise the
+    flights on the list this tenant shows (its own, or the one it follows):
+    one that is in the air beats one that is waiting or has landed, so a
+    connection takes over the moment it leaves even if the previous leg is
+    still in its half hour on the glass.
+    """
+    now = now or time.time()
+    manual = store.load(manual_key(tenant["id"]))
+    if manual is not None:
+        return manual
+    found = []
+    for row in registry.flights_for(tenant["id"], resolve_follow=True):
+        s = store.load(row_key(row["id"]))
+        if s is None or s.visible_from is None or now < s.visible_from:
+            continue
+        found.append(s)
+    if not found:
         return None
-    try:
-        return {
-            "iata": raw.get("iata_code"),
-            "icao": raw.get("icao_code"),
-            "name": raw.get("name"),
-            "city": raw.get("municipality"),
-            "country": raw.get("country_name"),
-            "lat": float(raw["latitude"]),
-            "lon": float(raw["longitude"]),
-        }
-    except (KeyError, TypeError, ValueError):
-        return None
+    flying = [s for s in found if s.view(now).phase == AIRBORNE]
+    pool = flying or found
+    return min(pool, key=lambda s: s.dep_due or s.created_at)
 
 
-def _f(v: Any) -> float | None:
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * 6371.0 * math.asin(math.sqrt(a))
+def next_takeover(registry, tenant: dict, now: float | None = None) -> float | None:
+    """When the next listed flight takes this tenant's glass: a moment
+    still ahead, or one already due whose session the renderer has not
+    opened yet. Lets a sleeping frame wake for a flight at night."""
+    from .schedule import dep_instant
+    now = now or time.time()
+    best = None
+    for row in registry.flights_for(tenant["id"], resolve_follow=True):
+        if row["status"] != "upcoming":
+            continue
+        if str(row.get("airline_status") or "").startswith("Cancel"):
+            continue
+        dep = dep_instant(row)
+        if dep is None or now > dep.timestamp() + NEVER_FOUND_S:
+            continue
+        at = dep.timestamp() - TAKEOVER_S
+        if best is None or at < best:
+            best = at
+    return best

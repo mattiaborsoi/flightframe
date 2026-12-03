@@ -1,23 +1,17 @@
-"""Lookups against two public, keyless APIs, both volunteer-funded:
+"""Lookups against adsbdb, a public, keyless, volunteer-funded database:
+flight number -> route, with airport names and coordinates. Routes are
+near-static and cached on disk indefinitely.
 
-  adsb.lol   live positions for ONE aircraft at a time, by hex, callsign
-             or registration — queried straight from the tracker
-  adsbdb     callsign -> route with airport coordinates; hex -> airframe
-
-ADS-B does not broadcast where a flight is going, so origin and destination
-always need the second lookup. Routes and airframes are near-static and are
-cached on disk indefinitely.
-
-This module used to sweep the whole sky around a home location once a
-minute and keep a position history per tenant. The four designs that drew
-that sky were removed in Sept 2026, and the sweep, the snapshots and the
-history went with them.
+Used for the travel board only: filling in a route when a flight is typed
+in, and naming cities and airlines. It has no part in live tracking, which
+is FlightAware's job (see flightaware.py and tracking.py). The volunteer
+receiver network this module used to query for live positions was removed
+in December 2026, after it lost or misidentified every flight of a trip.
 """
 from __future__ import annotations
 
 import json
 import re
-import math
 import os
 import time
 import urllib.error
@@ -27,8 +21,6 @@ from pathlib import Path
 from typing import Any
 
 ADSBDB = "https://api.adsbdb.com/v0"
-
-EARTH_NM = 3440.065
 
 
 def _get(url: str, user_agent: str, timeout: float = 20.0,
@@ -46,20 +38,28 @@ def _get(url: str, user_agent: str, timeout: float = 20.0,
     return None
 
 
-def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Initial great-circle bearing in degrees, 0 = north."""
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dl = math.radians(lon2 - lon1)
-    y = math.sin(dl) * math.cos(p2)
-    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
-    return (math.degrees(math.atan2(y, x)) + 360) % 360
-
-
-def haversine_nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * EARTH_NM * math.asin(math.sqrt(a))
+def fetch(url: str, user_agent: str, timeout: float = 20.0,
+          headers: dict[str, str] | None = None
+          ) -> tuple[int | str, Any, str | None]:
+    """One GET that keeps what _get throws away: (status, parsed JSON or
+    None, error). The status is the HTTP code, or "error" when no answer
+    arrived at all, so a caller can log a failure as a failure instead of
+    as "nothing found"."""
+    req = urllib.request.Request(
+        url, headers={"User-Agent": user_agent, **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, body = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, (exc.read() or b"").decode("utf-8", "replace")[:300]
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return "error", None, repr(exc)
+    if not body.strip():
+        return status, None, None
+    try:
+        return status, json.loads(body.decode("utf-8")), None
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return status, None, f"unreadable body: {exc!r}"
 
 
 _CALLSIGN_RE = re.compile(r"^[A-Z0-9]{2,8}$")
@@ -159,24 +159,3 @@ class Enricher:
             return payload["response"]["flightroute"]
         except (TypeError, KeyError):
             return None
-
-    def airframe(self, hexcode: str) -> dict[str, Any] | None:
-        quoted = urllib.parse.quote((hexcode or "").strip(), safe="")
-        payload = self._lookup(f"hex:{hexcode}", f"{ADSBDB}/aircraft/{quoted}")
-        try:
-            return payload["response"]["aircraft"]
-        except (TypeError, KeyError):
-            return None
-
-def _airport(raw: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not raw:
-        return None
-    return {
-        "iata": raw.get("iata_code"),
-        "icao": raw.get("icao_code"),
-        "name": raw.get("name"),
-        "city": raw.get("municipality"),
-        "country": raw.get("country_name"),
-        "lat": raw.get("latitude"),
-        "lon": raw.get("longitude"),
-    }

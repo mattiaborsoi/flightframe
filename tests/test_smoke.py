@@ -1,8 +1,10 @@
 """Smoke tests: every design must produce a panel-legal image from junk data.
 
 Deliberately offline — no network, no cached shapes, no history. If a renderer
-only works when adsb.lol is up and the shape library has been fetched, it will
+only works when an API is up and the shape library has been fetched, it will
 fail on the frame at 3am and nobody will know why.
+
+The tracker itself is covered in test_tracking.py.
 
     python -m unittest discover tests -v
 """
@@ -18,7 +20,7 @@ from tempfile import TemporaryDirectory
 
 from flightframe import canvas, config, palette, units
 from flightframe.render import DESIGNS, flight
-from flightframe.tracking import AIRBORNE, LANDED, OUT_OF_RANGE, SCHEDULED, Flight
+from flightframe.tracking import AIRBORNE, LANDED, SCHEDULED, Session
 
 M = units.METRIC
 
@@ -34,20 +36,29 @@ class NullShapes:
 
 
 
-def _flight(status: str) -> Flight:
-    f = Flight(query="BA117", callsign="BAW117", callsign_iata="BA117",
-               airline="British Airways",
-               origin={"iata": "LHR", "city": "London", "lat": 51.47, "lon": -0.46},
-               destination={"iata": "JFK", "city": "New York",
-                            "lat": 40.64, "lon": -73.78},
-               started_at=time.time(), status=status, type="B788")
+def _flight(status: str, now: float | None = None) -> Session:
+    """A London-New York session in the given phase, as FlightAware would
+    have left it a minute ago."""
+    now = now or time.time()
+    s = Session(key="row1", flight_no="BA117", owner="t", created_at=now,
+                fa_flight_id="BAW117-1-airline-1p", ident_iata="BA117",
+                ident_icao="BAW117", airline_icao="BAW",
+                origin={"iata": "LHR", "city": "London", "tz": "Europe/London"},
+                destination={"iata": "JFK", "city": "New York",
+                             "tz": "America/New_York"},
+                registration="G-VIIF", aircraft_type="B772", phase=status,
+                route_km=5546.0, last_try_at=now - 60, last_ok_at=now - 60)
+    s.times = {"sched_out": now + 3600, "est_out": now + 3600,
+               "sched_on": now + 9 * 3600, "est_on": now + 9 * 3600}
     if status != SCHEDULED:
-        f.last_seen = time.time() - (2400 if status == OUT_OF_RANGE else 30)
-        f.position = {"lat": 52.0, "lon": -20.0, "alt_ft": 37_000,
-                      "gs": 480, "track": 280, "vs": 0}
+        s.times.update(act_out=now - 4 * 3600, act_off=now - 4 * 3600 + 900,
+                       est_on=now + 4 * 3600)
+        s.position = {"lat": 52.0, "lon": -20.0, "alt_ft": 37_000.0,
+                      "gs": 480.0, "heading": 280, "change": "-",
+                      "ts": now - 120}
     if status == LANDED:
-        f.landed_at = time.time() - 300
-    return f
+        s.times["act_on"] = now - 300
+    return s
 
 class PanelFormat(unittest.TestCase):
     def test_pack_roundtrip_and_verify(self):
@@ -154,7 +165,7 @@ class Renderers(unittest.TestCase):
                         "scheduledTime": {"local": "2026-08-22 11:40+02:00"}},
             "aircraft": {"reg": "G-TTNA", "model": "Airbus A320neo"},
         }]
-        with patch.object(schedule.sources, "_get", return_value=leg):
+        with patch.object(schedule.sources, "fetch", return_value=(200, leg, None)):
             out = schedule.scheduled_details("BA588", "2026-08-22", "k", "ua",
                                              provider="aerodatabox")
         self.assertEqual(out["dep_time"], "08:45")
@@ -182,12 +193,12 @@ class Renderers(unittest.TestCase):
              "arrival": {"airport": {"iata": "ICN"},
                          "scheduledTime": {"local": "2026-11-20 19:00+09:00"}}},
         ]
-        with patch.object(schedule.sources, "_get", return_value=legs2):
+        with patch.object(schedule.sources, "fetch", return_value=(200, legs2, None)):
             out = schedule.scheduled_details("SK987", "2026-11-19", "k", "ua",
                                              provider="aerodatabox")
         self.assertEqual(out["dep_time"], "23:20")
         self.assertEqual(out["arr_day_offset"], 1)
-        with patch.object(schedule.sources, "_get", return_value=None):
+        with patch.object(schedule.sources, "fetch", return_value=(204, None, None)):
             self.assertEqual(schedule.scheduled_details(
                 "BA588", "2026-08-22", "k", "ua",
                 provider="aerodatabox"), {})
@@ -206,92 +217,80 @@ class Renderers(unittest.TestCase):
         self.assertEqual(_schedule_line(bare, {"tz": "Europe/Rome"}),
                          "TPA 12:31 – PHL 15:16")
 
-    def test_hunt_pick_is_picky(self):
-        """The origin-airport hunt must choose the climbing, on-heading
-        aircraft with the right callsign prefix — and prefer the expected
-        airframe when two candidates qualify."""
-        from flightframe.tracking import hunt_pick
-        going = {"flight": "THY4XW", "hex": "4bb197", "alt_baro": 8000,
-                 "baro_rate": 2200, "track": 110, "t": "A359"}
-        wrong_way = {"flight": "THY77J", "hex": "4bb198", "alt_baro": 9000,
-                     "baro_rate": 1800, "track": 290, "t": "A359"}
-        other_airline = {"flight": "BAW32M", "hex": "406a01",
-                         "alt_baro": 7000, "baro_rate": 2400, "track": 112,
-                         "t": "A320"}
-        cruiser = {"flight": "THY1AB", "hex": "4bb199", "alt_baro": 37000,
-                   "baro_rate": 0, "track": 108, "t": "B77W"}
-        other_type = {"flight": "THY9CD", "hex": "4bb19a", "alt_baro": 6000,
-                      "baro_rate": 2000, "track": 118, "t": "A321"}
-        cands = [wrong_way, other_airline, cruiser, other_type, going]
-        pick = hunt_pick(cands, 112.0, "THY", "A359")
-        self.assertEqual(pick["hex"], "4bb197")
-        # no prefix match at all -> refuse rather than guess
-        self.assertIsNone(hunt_pick([other_airline], 112.0, "THY", None))
-
-    def test_fa_pick_prefers_the_airborne_instance(self):
-        """AeroAPI returns three dated instances of a flight number; the
-        one with wheels up and not yet down is this flight."""
-        from flightframe.tracking import _fa_pick
-        import time as _t
-        items = [
-            {"ident_icao": "THY1986", "scheduled_off": "2026-08-30T15:55:00Z"},
-            {"ident_icao": "THY1986", "scheduled_off": "2026-08-29T15:55:00Z"},
-            {"ident_icao": "THY1986", "registration": "TC-LGG",
-             "scheduled_off": "2026-08-28T15:55:00Z",
-             "actual_off": "2026-08-28T17:34:49Z"},
-        ]
-        pick = _fa_pick(items, _t.time())
-        self.assertEqual(pick["registration"], "TC-LGG")
-        # nothing near now and nothing airborne -> refuse
-        far = [{"scheduled_off": "2020-01-01T00:00:00Z"}]
-        self.assertIsNone(_fa_pick(far, _t.time()))
-
-    def test_flight_blind_estimate(self):
-        """Airline says EnRoute, receivers silent: the poster shows a
-        clock-estimated flight, and the render is deterministic (no
-        footer clock) so the panel does not re-blit needlessly."""
-        f = _flight(SCHEDULED)
+    def test_flight_estimated_from_the_schedule(self):
+        """FlightAware silent, airline says EnRoute: the poster shows a
+        clock-estimated flight and says that it is an estimate."""
+        now = time.time()
+        f = _flight(SCHEDULED, now)
+        f.fa_flight_id, f.last_ok_at = None, None
+        f.hint = {"dep": now - 3600, "arr": now + 3600, "status": "EnRoute",
+                  "origin": "LHR", "destination": "IST"}
+        view = f.view(now)
+        self.assertEqual(view.phase, AIRBORNE)
+        self.assertTrue(view.estimated)
+        self.assertAlmostEqual(view.progress, 0.5, places=2)
         c = flight.render(f, label="Test", shapes=NullShapes(), units=M,
-                          estimated={"frac": 0.4},
                           schedule_line="LHR 18:34 – IST 22:35")
-        self._check(c, "blind")
-        svg1 = c.svg()
-        self.assertIn("in flight", svg1)
-        self.assertIn("waiting for a live signal", svg1)
+        self._check(c, "estimated")
+        svg = c.svg()
+        self.assertIn("estimated from the schedule", svg)
+        self.assertIn("no live data right now", svg)
+
+    def test_waiting_poster_is_byte_stable(self):
+        """Before take-off nothing on the poster may depend on the clock:
+        the frame blits on hash change, and a ticking minute would force a
+        30-second panel refresh of an unchanged screen every pass."""
         from datetime import timedelta
-        c2 = flight.render(f, label="Test", shapes=NullShapes(), units=M,
-                           estimated={"frac": 0.4},
-                           schedule_line="LHR 18:34 – IST 22:35",
-                           now=datetime.now() + timedelta(minutes=7))
-        self.assertEqual(svg1, c2.svg())
+        f = _flight(SCHEDULED)
+        at = datetime.now().astimezone()
+        a = flight.render(f, label="Test", shapes=NullShapes(), units=M, now=at)
+        b = flight.render(f, label="Test", shapes=NullShapes(), units=M,
+                          now=at + timedelta(minutes=7))
+        self.assertEqual(a.svg(), b.svg())
 
     def test_flight_every_state(self):
-        for status in (SCHEDULED, AIRBORNE, OUT_OF_RANGE, LANDED):
-            with self.subTest(status=status):
-                self._check(flight.render(_flight(status), label="Test",
-                                          shapes=NullShapes(), units=M), status)
+        for status in (SCHEDULED, AIRBORNE, LANDED):
+            for lang in ("en", "it"):
+                with self.subTest(status=status, lang=lang):
+                    self._check(flight.render(
+                        _flight(status), label="Test", shapes=NullShapes(),
+                        units=M, lang=lang), status)
+
+    def test_clock_times_are_the_airports_own(self):
+        """The server runs on London time and the frame may hang in Italy;
+        "landed at" used to print in the server's clock for both."""
+        from datetime import timezone
+        f = _flight(LANDED)
+        landed = datetime(2026, 12, 3, 15, 47, tzinfo=timezone.utc).timestamp()
+        f.times["act_on"] = landed
+        svg = flight.render(f, label="Test", shapes=NullShapes(), units=M,
+                            now=datetime.fromtimestamp(landed + 600,
+                                                       timezone.utc)).svg()
+        self.assertIn("Landed at 10:47 local time", svg)     # New York
+        line = flight.schedule_line(f, "Europe/Rome", "it")
+        self.assertIn("LHR", line)
+        self.assertIn("in Italia", line)
 
 
 class Tracking(unittest.TestCase):
     def test_cruise_is_cheaper_than_approach(self):
         """The whole point of the adaptive cadence."""
-        cruise = _flight(AIRBORNE)
-        approach = _flight(AIRBORNE)
-        approach.position.update(lat=41.0, lon=-73.0)
-        self.assertGreater(cruise.panel_interval_s, approach.panel_interval_s)
-        self.assertLessEqual(approach.panel_interval_s, 300)
+        now = time.time()
+        cruise = _flight(AIRBORNE, now)
+        approach = _flight(AIRBORNE, now)
+        approach.times["est_on"] = now + 20 * 60
+        self.assertGreater(cruise.view(now).panel_interval_s,
+                           approach.view(now).panel_interval_s)
+        self.assertLessEqual(approach.view(now).panel_interval_s, 300)
 
-    def test_out_of_range_holds_last_position(self):
-        f = _flight(OUT_OF_RANGE)
-        self.assertIsNotNone(f.position)
-        self.assertIsNotNone(f.progress)
-        self.assertGreaterEqual(f.panel_interval_s, 900)
-
-    def test_progress_never_exceeds_one(self):
-        f = _flight(AIRBORNE)
-        f.position.update(lat=10.0, lon=-140.0)     # miles off the great circle
-        self.assertLessEqual(f.progress, 1.0)
-        self.assertGreaterEqual(f.progress, 0.0)
+    def test_progress_stays_on_the_bar(self):
+        now = time.time()
+        f = _flight(AIRBORNE, now)
+        f.times["est_on"] = now - 3600          # an hour overdue
+        view = f.view(now)
+        self.assertLess(view.progress, 1.0)
+        self.assertTrue(view.overdue)
+        self.assertIsNone(view.eta_minutes)
 
 
 class DisplaySelection(unittest.TestCase):
@@ -519,52 +518,6 @@ class Callsigns(unittest.TestCase):
         self.assertEqual(asked, ["BA0607", "BA607"])   # exact first, then bare
 
 
-class RegistrationRung(unittest.TestCase):
-    """A tail is rostered all day; it identifies OUR leg only from its own
-    departure onwards."""
-
-    def _flight(self, dep_epoch, hexcode=None):
-        from flightframe.tracking import Flight
-        return Flight(
-            query="BA0607", callsign="BAW607", callsign_iata="BA607",
-            airline="British Airways",
-            origin={"iata": "VCE", "lat": 45.505, "lon": 12.351},
-            destination={"iata": "LHR", "lat": 51.4706, "lon": -0.4619},
-            started_at=0.0, registration="G-TTNL", dep_epoch=dep_epoch,
-            hex=hexcode)
-
-    def test_rejects_the_tail_on_its_previous_leg(self):
-        """G-TTNL, due out of Venice at 17:05, was cruising over the
-        Pyrenees as BAW450 from Barcelona; the frame showed the Venice
-        flight airborne twenty minutes before it pushed back."""
-        import time
-        from flightframe.tracking import _reg_plausible
-        pyrenees = {"lat": 42.7337, "lon": 1.9356, "alt_baro": 39000}
-        f = self._flight(dep_epoch=time.time() + 20 * 60)   # not yet departed
-        self.assertIsNone(_reg_plausible(pyrenees, f))
-
-    def test_accepts_the_aircraft_once_it_could_have_flown_there(self):
-        import time
-        from flightframe.tracking import _reg_plausible
-        over_france = {"lat": 46.5, "lon": 5.0, "alt_baro": 36000}
-        f = self._flight(dep_epoch=time.time() - 55 * 60)   # 55 min out
-        self.assertIsNotNone(_reg_plausible(over_france, f))
-
-    def test_locked_hex_settles_the_question(self):
-        import time
-        from flightframe.tracking import _reg_plausible
-        far = {"lat": 42.7337, "lon": 1.9356}
-        f = self._flight(dep_epoch=time.time() + 20 * 60, hexcode="4008f3")
-        self.assertIsNotNone(_reg_plausible(far, f))
-
-    def test_near_origin_is_fine_at_departure(self):
-        import time
-        from flightframe.tracking import _reg_plausible
-        on_stand = {"lat": 45.51, "lon": 12.34, "alt_baro": 0}
-        f = self._flight(dep_epoch=time.time())
-        self.assertIsNotNone(_reg_plausible(on_stand, f))
-
-
 class ScheduleAirports(unittest.TestCase):
     def test_aerodatabox_captures_airport_coordinates(self):
         """The keyless route table is static and drifts a season behind
@@ -580,7 +533,7 @@ class ScheduleAirports(unittest.TestCase):
                                     "location": {"lat": 51.4706, "lon": -0.461941}},
                         "scheduledTime": {"local": "2026-09-14 18:25+01:00"}},
         }]
-        with patch.object(schedule.sources, "_get", lambda *a, **k: leg):
+        with patch.object(schedule.sources, "fetch", lambda *a, **k: (200, leg, None)):
             out = schedule.scheduled_details("BA0607", "2026-09-14", "k", "ua",
                                              provider="aerodatabox")
         self.assertAlmostEqual(out["origin_lat"], 45.5053, places=4)
@@ -656,25 +609,6 @@ class RefreshAccuracy(unittest.TestCase):
         self.assertTrue(all(g >= 1180 for g in gaps),
                         f"retried faster than the 20-minute cadence: {gaps}")
 
-    def test_roster_never_overwrites_an_observed_tail(self):
-        """FlightAware found G-TTSE; the rostered G-TTNL came straight back
-        on the next pass and undid the swap detection."""
-        from flightframe.cli import _sync_hints
-
-        class F:
-            registration = "G-TTSE"; reg_observed = True
-            type_hint = "A20N"; dep_epoch = None
-            origin = None; destination = None
-        f = F()
-        _sync_hints(f, {"registration": "G-TTNL", "aircraft": "Airbus A320 NEO",
-                        "date": "2026-09-14", "dep_time": "17:05",
-                        "dep_offset_min": 120})
-        self.assertEqual(f.registration, "G-TTSE")
-
-        g = F(); g.reg_observed = False; g.registration = None
-        _sync_hints(g, {"registration": "G-TTNL", "date": "2026-09-14"})
-        self.assertEqual(g.registration, "G-TTNL")   # roster still seeds it
-
     def test_a_broadcast_callsign_with_a_space_cannot_reach_a_url(self):
         """'BAW671 0' really flew overhead and cost the frame 60 render
         passes in a day."""
@@ -688,26 +622,6 @@ class RefreshAccuracy(unittest.TestCase):
                 enr = sources.Enricher(Path(tmp), "ua")
                 self.assertIsNone(enr.route("BAW671 0"))
         self.assertEqual(calls, [], "a malformed callsign must not be fetched")
-
-    def test_an_early_departure_is_not_rejected(self):
-        import time
-        from flightframe.tracking import _reg_plausible
-
-        class F:
-            hex = None; registration = "G-TTSE"
-            origin = {"iata": "VCE", "lat": 45.505, "lon": 12.352}
-            destination = {"iata": "LHR", "lat": 51.47, "lon": -0.46}
-            dep_epoch = time.time() + 10 * 60      # 10 min before schedule
-        # 20 minutes out of Venice, heading north-west for London.
-        early = {"lat": 46.6, "lon": 10.4, "track": 300}
-        self.assertIsNotNone(_reg_plausible(early, F()))
-        # The same tail on its INBOUND leg, still heading for Venice.
-        inbound = {"lat": 46.6, "lon": 10.4, "track": 120}
-        self.assertIsNone(_reg_plausible(inbound, F()))
-        # And the previous leg, impossibly far away over the Pyrenees.
-        pyrenees = {"lat": 42.73, "lon": 1.94, "track": 320}
-        self.assertIsNone(_reg_plausible(pyrenees, F()))
-
 
 class MidnightDelay(unittest.TestCase):
     """A 23:50 departure put back to 00:20 belongs to the next day."""
@@ -726,7 +640,7 @@ class MidnightDelay(unittest.TestCase):
     def _parse(self):
         from unittest.mock import patch
         from flightframe import schedule
-        with patch.object(schedule.sources, "_get", lambda *a, **k: self.LEG):
+        with patch.object(schedule.sources, "fetch", lambda *a, **k: (200, self.LEG, None)):
             return schedule.scheduled_details("SK987", "2026-11-19", "k", "ua",
                                               provider="aerodatabox")
 
@@ -741,24 +655,34 @@ class MidnightDelay(unittest.TestCase):
         self.assertEqual(out["dep_day_offset"], 1)
 
     def test_instants_land_on_the_right_day(self):
-        from flightframe.cli import _dep_instant, _arr_instant
+        from flightframe.schedule import dep_instant as _dep_instant, arr_instant as _arr_instant
         row = dict(self._parse(), date="2026-11-19")
         dep, arr = _dep_instant(row), _arr_instant(row)
         self.assertEqual(dep.isoformat(), "2026-11-20T00:05:00+01:00")
         self.assertEqual(arr.isoformat(), "2026-11-20T19:00:00+09:00")
         self.assertGreater(arr, dep)
 
-    def test_takeover_opens_the_evening_before(self):
-        """The window for a 00:05 departure opens at 22:05 the previous
-        evening, on a date that is no longer the flight's own."""
-        from datetime import datetime, timezone, timedelta
-        from flightframe.cli import _takeover_open
-        row = dict(self._parse(), date="2026-11-19", flight_no="SK987")
-        cet = timezone(timedelta(hours=1))
-        at = lambda d, h, m: datetime(2026, 11, d, h, m, tzinfo=cet)
-        self.assertFalse(_takeover_open(row, at(19, 21, 30), None))
-        self.assertTrue(_takeover_open(row, at(19, 22, 30), None))
-        self.assertTrue(_takeover_open(row, at(20, 0, 30), None))
+    def test_refresh_survives_utc_midnight(self):
+        """SK987 left Copenhagen at 23:20 and its schedule stopped being
+        refreshed forty minutes later, at midnight UTC, with ten hours
+        still to fly."""
+        from datetime import datetime, timezone
+        from flightframe import schedule
+        row = {"date": "2026-11-19", "dep_time": "23:20", "dep_offset_min": 60,
+               "arr_time": "19:00", "arr_offset_min": 540, "arr_day_offset": 1}
+        at = lambda d, h, m: datetime(2026, 11, d, h, m,
+                                      tzinfo=timezone.utc).timestamp()
+        self.assertEqual(schedule.refresh_cadence(row, at(19, 23, 0)), 1200)
+        self.assertEqual(schedule.refresh_cadence(row, at(20, 0, 30)), 1200)
+        self.assertEqual(schedule.refresh_cadence(row, at(20, 9, 30)), 1200)
+        self.assertIsNone(schedule.refresh_cadence(row, at(20, 11, 30)))
+        # and it is cheap far ahead, tightening as the day approaches
+        self.assertEqual(schedule.refresh_cadence(row, at(1, 12, 0)),
+                         30 * 86400)
+        self.assertEqual(schedule.refresh_cadence(row, at(15, 12, 0)),
+                         12 * 3600)
+        self.assertEqual(schedule.refresh_cadence(row, at(19, 6, 0)),
+                         3 * 3600)
 
 
 class CancelledOnTheGlass(unittest.TestCase):

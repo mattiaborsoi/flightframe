@@ -1,9 +1,10 @@
 # flightframe
 
 A cloud service that puts the flights you are actually taking on a
-six-colour e-ink frame. Schedules come from a flight-data API, live
-positions from [adsb.lol](https://adsb.lol) and routes from
-[adsbdb](https://adsbdb.com); the server renders 1200×1600 posters, and a
+six-colour e-ink frame. Schedules come from a flight-data API, the flight
+in progress from [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/),
+and routes from [adsbdb](https://adsbdb.com); the server renders 1200×1600
+posters, and a
 battery-powered ESP32 frame wakes every few minutes, downloads the latest
 one, and goes back to sleep.
 
@@ -40,6 +41,30 @@ tracking while the flight is in the air.
 Then in another terminal:
 
     .venv/bin/python -m flightframe.cli run-renderer --loop 180
+
+## Live tracking
+
+From two hours before a listed flight leaves until half an hour after it
+lands, the frames that show that list switch to the tracked-flight poster.
+One flight is one tracking session, shared by every frame; FlightAware is
+the source of truth for whether it has left, where it is and when it
+lands. Without a FlightAware key (or once the monthly spending cap in
+`.env` is reached) the poster falls back to the airline schedule and says
+that its progress is an estimate.
+
+Looking inside it:
+
+    flightframe tracking              # what is being followed, and why
+    flightframe tracking --archive 5  # the last five finished flights
+    flightframe api                   # API calls this month: cost, failures
+    flightframe track <tenant> BA117  # follow a flight on one frame by hand
+    flightframe track <tenant> off
+
+(`flightframe` is `python -m flightframe.cli`, or
+`docker compose exec renderer python -m flightframe.cli` in production.)
+Every decision the tracker makes, and every answer FlightAware gives, is
+kept per flight under `data/tracking/`; every API call is logged with its
+cost under `data/api/`.
 
 ## Run (production)
 

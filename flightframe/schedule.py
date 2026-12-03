@@ -21,7 +21,7 @@ import json
 import time
 import urllib.parse
 
-from . import sources
+from . import apilog, sources
 
 REFRESH_DAYS = 7          # only flights this close get API calls
 REFRESH_HOURS = 12        # per-flight refresh cadence within that window
@@ -50,7 +50,8 @@ def route_autofill(flight_no: str, cache_dir, user_agent: str) -> dict:
 
 
 def scheduled_details(flight_no: str, date: str, api_key: str,
-                      user_agent: str, provider: str = "aviationstack") -> dict:
+                      user_agent: str, provider: str = "aviationstack",
+                      data_dir=None) -> dict:
     """Schedule detail for one dated flight, via whichever provider the
     deployment has a key for.
 
@@ -60,7 +61,7 @@ def scheduled_details(flight_no: str, date: str, api_key: str,
     if not api_key:
         return {}
     if provider == "aerodatabox":
-        return _aerodatabox(flight_no, date, api_key, user_agent)
+        return _aerodatabox(flight_no, date, api_key, user_agent, data_dir)
     return _aviationstack(flight_no, date, api_key, user_agent)
 
 
@@ -124,17 +125,25 @@ def _minutes_between(sched: str | None, revised: str | None) -> int | None:
 
 
 def _aerodatabox(flight_no: str, date: str, api_key: str,
-                 user_agent: str) -> dict:
+                 user_agent: str, data_dir=None) -> dict:
     """AeroDataBox (RapidAPI): the Flighty-grade detail — terminals, gates,
     revised times, assigned tail — on a free tier the refresh budget fits."""
     try:
         # No dateLocalRole filter: it turned real flights into empty 204s
         # (verified against BA588 — filtered 204, unfiltered a full leg).
-        legs = sources._get(
+        started = time.time()
+        status, legs, error = sources.fetch(
             f"{AERODATABOX}/{urllib.parse.quote(flight_no)}/{date}",
-            user_agent, timeout=15, attempts=1,
+            user_agent, timeout=15,
             headers={"X-RapidAPI-Key": api_key,
                      "X-RapidAPI-Host": "aerodatabox.p.rapidapi.com"})
+        if data_dir is not None:
+            # 204 is this API's "no such flight on that date": worth
+            # seeing in the log, not an error.
+            apilog.record(data_dir, "aerodatabox", "flight", status=status,
+                          ms=(time.time() - started) * 1000,
+                          flight=f"{flight_no} {date}", error=error,
+                          now=started)
         if not isinstance(legs, list) or not legs:
             return {}
         # A flight number can map to several legs — sparse codeshare stubs,
@@ -246,57 +255,113 @@ def _aviationstack(flight_no: str, date: str, api_key: str,
         return {}
 
 
+def dep_instant(row):
+    """A row's departure as an aware datetime, or None when its time or
+    its airport's UTC offset is not known yet."""
+    from datetime import datetime, timedelta, timezone
+    if not (row.get("dep_time") and row.get("dep_offset_min") is not None):
+        return None
+    try:
+        t = datetime.fromisoformat(f"{row['date']} {row['dep_time']}")
+        t = t.replace(tzinfo=timezone(timedelta(
+            minutes=row["dep_offset_min"])))
+        return t + timedelta(days=row.get("dep_day_offset") or 0)
+    except ValueError:
+        return None
+
+
+def arr_instant(row):
+    """A row's arrival as an aware datetime, or None."""
+    from datetime import datetime, timedelta, timezone
+    if not (row.get("arr_time") and row.get("arr_offset_min") is not None):
+        return None
+    try:
+        t = datetime.fromisoformat(f"{row['date']} {row['arr_time']}")
+        t = t.replace(tzinfo=timezone(timedelta(
+            minutes=row["arr_offset_min"])))
+        # arr_day_offset counts from the DEPARTURE, so a departure pushed
+        # past midnight carries the arrival with it.
+        return t + timedelta(days=(row.get("dep_day_offset") or 0)
+                             + (row.get("arr_day_offset") or 0))
+    except ValueError:
+        return None
+
+
+FAR_CADENCE_S = 30 * 86400      # more than a week out
+WEEK_CADENCE_S = REFRESH_HOURS * 3600
+DAY_CADENCE_S = 3 * 3600        # the last 24 hours
+NEAR_CADENCE_S = 20 * 60        # from 3h before departure until it is over
+OVER_AFTER_S = 3600             # stop this long after arrival
+
+
+def refresh_cadence(row, now: float) -> int | None:
+    """Seconds between schedule lookups for this row; None once the
+    flight is over.
+
+    Measured from the flight's own departure and arrival instants. It used
+    to count calendar days on the server's clock, which stopped refreshing
+    an overnight flight at midnight UTC, mid-air, with its delay and its
+    arrival still changing.
+    """
+    from datetime import date as _date
+    dep, arr = dep_instant(row), arr_instant(row)
+    if dep is None:
+        # No time yet: fall back to the calendar, a day generous either
+        # side because the date is the departure airport's, not ours.
+        try:
+            days_out = (_date.fromisoformat(row["date"])
+                        - _date.fromtimestamp(now)).days
+        except (ValueError, TypeError):
+            return None
+        if days_out < -1:
+            return None
+        if days_out > REFRESH_DAYS:
+            return FAR_CADENCE_S
+        return DAY_CADENCE_S if days_out <= 1 else WEEK_CADENCE_S
+    dep_s = dep.timestamp()
+    # Without an arrival time, allow for the longest flights there are.
+    end_s = (arr.timestamp() if arr and arr > dep else dep_s + 19 * 3600) \
+        + OVER_AFTER_S
+    if now > end_s:
+        return None
+    to_dep = dep_s - now
+    if to_dep > REFRESH_DAYS * 86400:
+        return FAR_CADENCE_S
+    if to_dep > 86400:
+        return WEEK_CADENCE_S
+    if to_dep > 3 * 3600:
+        return DAY_CADENCE_S
+    # Gates and delays only publish in the final hours, and a flight in
+    # the air keeps revising its arrival.
+    return NEAR_CADENCE_S
+
+
 def refresh_due(registry, tenant_id: str, api_key: str, cache_dir,
                 user_agent: str, now: float | None = None,
-                provider: str = "aviationstack") -> int:
-    """Refresh every near-term flight whose data may have gone stale.
-    Called from the renderer's per-tenant pass; returns refreshes done."""
-    from datetime import date as _date
+                provider: str = "aviationstack", data_dir=None,
+                skip=None) -> int:
+    """Refresh every flight whose schedule data may have gone stale, from
+    the day it is added until it has landed. Called from the renderer's
+    per-tenant pass; returns refreshes done.
+
+    `skip(row)` lets the caller hold a row back: while FlightAware is
+    following a flight live, asking a second service the same question
+    only spends quota.
+    """
     now = now or time.time()
     done = 0
     for row in registry.flights_for(tenant_id):
-        try:
-            days_out = (_date.fromisoformat(row["date"]) - _date.today()).days
-        except ValueError:
+        cadence_s = refresh_cadence(row, now)
+        if cadence_s is None:
             continue
-        if days_out < 0:
+        if now - (row.get("last_refreshed") or 0) < cadence_s:
             continue
-        if days_out > REFRESH_DAYS:
-            # Beyond the refresh window the schedule barely moves, but it
-            # EXISTS months out — one fill on add (retried monthly, so a
-            # not-yet-published schedule still lands eventually) gives the
-            # queue its cities and times for pennies of quota.
-            cadence_s = 30 * 86400
-            retry_s = 24 * 3600
-            if now - (row.get("last_refreshed") or 0) < cadence_s:
-                continue
-        else:
-            # Gates and delays only publish in the final hours before
-            # departure; a flat 12h cadence would miss them. Departure day
-            # refreshes every 3h, tightening to 20 minutes around the
-            # departure itself so a late-posted delay reaches the glass
-            # while it still matters. A handful of calls, only on flight
-            # days, still far inside the free tiers.
-            cadence_s = (3 if days_out == 0 else REFRESH_HOURS) * 3600
-            if days_out == 0 and row.get("dep_time"):
-                try:
-                    from datetime import datetime, timedelta, timezone
-                    off = row.get("dep_offset_min")
-                    dep = datetime.fromisoformat(
-                        f"{row['date']} {row['dep_time']}").replace(
-                        tzinfo=timezone(timedelta(
-                            minutes=off if off is not None else 0)))
-                    dep += timedelta(days=row.get("dep_day_offset") or 0)
-                    to_dep = dep.timestamp() - now
-                    if -6 * 3600 <= to_dep <= 3 * 3600:
-                        cadence_s = 20 * 60
-                except ValueError:
-                    pass
-            # Retrying an empty answer must never be FASTER than the
-            # normal cadence, only sooner than a long one.
-            retry_s = min(cadence_s, 3600)
-            if now - (row.get("last_refreshed") or 0) < cadence_s:
-                continue
+        if skip is not None and skip(row):
+            continue
+        # Retrying an empty answer must never be FASTER than the normal
+        # cadence, only sooner than a long one.
+        retry_s = min(cadence_s, 24 * 3600 if cadence_s == FAR_CADENCE_S
+                      else 3600)
         fields = {}
         if not (row.get("origin") and row.get("destination")):
             fields.update(route_autofill(row["flight_no"], cache_dir,
@@ -308,7 +373,7 @@ def refresh_due(registry, tenant_id: str, api_key: str, cache_dir,
             time.sleep(1.2)
         looked_up = scheduled_details(row["flight_no"], row["date"],
                                       api_key, user_agent,
-                                      provider=provider)
+                                      provider=provider, data_dir=data_dir)
         fields.update(looked_up)
         # An empty answer is a rate limit or an unpublished schedule, not
         # a fact worth remembering for a whole cadence period: backdate

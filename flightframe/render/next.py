@@ -6,12 +6,11 @@ countdown in days, and switches language per tenant so the answer arrives
 in the reader's own words.
 
 Layout: the next flight is the hero — big countdown, route, date and time,
-aircraft — and later flights queue beneath it as quieter rows. Within 24
-hours of departure the hero grows live detail (tail number, exact type) as
-the transponder world starts to know about the flight. While a flight is
-actually in the air this design never shows at all: the tracker takes the
-glass over with the flight design, which is the drama this board is the
-calm before.
+aircraft — and later flights queue beneath it as quieter rows. In the last
+day before departure the hero grows detail (terminal, gate, tail number) as
+the airline's schedule publishes it. From two hours before departure this
+design never shows at all: the tracker takes the glass over with the flight
+design, which is the drama this board is the calm before.
 """
 from __future__ import annotations
 
@@ -36,7 +35,6 @@ STRINGS = {
         "terminal": "Terminal {t}",
         "gate": "Gate {g}",
         "delayed": "Delayed {m} min",
-        "age": "{y} years old",
         "more": "and {n} more flights",
         "more_one": "and 1 more flight",
         "footer": "updates by itself · tracks the flight live while airborne",
@@ -56,7 +54,6 @@ STRINGS = {
         "terminal": "Terminal {t}",
         "gate": "Uscita {g}",
         "delayed": "In ritardo di {m} min",
-        "age": "{y} anni",
         "more": "e altri {n} voli",
         "more_one": "e un altro volo",
         "footer": "si aggiorna da solo · segue il volo in diretta quando è in aria",
@@ -239,12 +236,10 @@ def render(
     *,
     name: str,
     lang: str = "en",
-    live: dict | None = None,
     now: datetime | None = None,
     shapes=None,
 ) -> Canvas:
-    """`flights` are upcoming_flights rows (soonest first). `live` is the
-    optional ≤24h enrichment: {registration, type_name, age_years}."""
+    """`flights` are upcoming_flights rows (soonest first)."""
     now = now or datetime.now()
     t = STRINGS.get(lang, STRINGS["en"])
     c = Canvas(background=palette.PAPER)
@@ -329,8 +324,7 @@ def render(
     # Flight number and aircraft together on one line: the two facts a
     # departure board would pair (§16: grouping — proximity implies
     # relationship), auto-filled from the flight number upstream.
-    craft = names.aircraft((live or {}).get("type_name")
-                           or hero.get("aircraft"))
+    craft = names.aircraft(hero.get("aircraft"))
     c.text(90, 630, "  ·  ".join(x for x in (hero["flight_no"], craft) if x),
            size=36)
 
@@ -346,11 +340,8 @@ def render(
              if hero.get("dep_gate") else ""]
     if any(where):
         details.append(("", " · ".join(w for w in where if w), ink))
-    reg = (live or {}).get("registration") or hero.get("registration")
-    if reg:
-        details.append((t["tail"], reg, ink))
-    if live and live.get("age_years"):
-        details.append(("", t["age"].format(y=live["age_years"]), ink))
+    if hero.get("registration"):
+        details.append((t["tail"], hero["registration"], ink))
     if hero.get("note"):
         details.append(("", hero["note"], ink))
     for caption, value, fill in details[:4]:

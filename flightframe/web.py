@@ -31,7 +31,7 @@ from .device import PREFIX as DEVICE_PREFIX
 from .device import DeviceAPI
 from .display import Selection
 from .render import DESIGNS as _REGISTRY
-from .tracking import LANDED, OUT_OF_RANGE, Tracker
+from . import flightaware, tracking
 
 # (name, title, blurb) triples for the page. Derived from the render registry
 # so a new design cannot silently fail to appear here.
@@ -267,8 +267,7 @@ document.getElementById('flight').addEventListener('keydown', e => {
 
 function renderTracked(t) {
   if (!t) { trackedEl.innerHTML = ''; return; }
-  const cls = t.status === 'airborne' ? 'air'
-            : t.status === 'out_of_range' ? 'gap'
+  const cls = t.status === 'airborne' ? (t.estimated ? 'gap' : 'air')
             : t.status === 'landed' ? 'down' : '';
   const bits = [];
   if (t.progress != null) bits.push(Math.round(t.progress*100) + '% flown');
@@ -321,10 +320,9 @@ setInterval(poll, 5000);
 """
 
 STATUS_TEXT = {
-    "scheduled": "not yet airborne",
-    "airborne": "in the air",
-    OUT_OF_RANGE: "out of range",
-    LANDED: "landed",
+    tracking.SCHEDULED: "not yet airborne",
+    tracking.AIRBORNE: "in the air",
+    tracking.LANDED: "landed",
 }
 
 
@@ -440,9 +438,34 @@ class Handler(BaseHTTPRequestHandler):
     def _tenant_ctx(self, user):
         """Per-request tenant context: settings + the Path-scoped helpers."""
         settings = config.for_tenant(self.app, user["tenant"])
-        tracker = Tracker(settings.data_dir, settings.cache_dir,
-                          settings.user_agent)
-        return settings, Selection(settings.data_dir), tracker
+        return settings, Selection(settings.data_dir)
+
+    def _engine(self) -> tracking.Engine:
+        """The tracker, for the two things a person can do to it from the
+        dashboard: start a flight by hand and stop one. Everything else is
+        the renderer's."""
+        client = flightaware.Client(
+            self.app.flightaware_key, self.app.data_dir, self.app.user_agent,
+            cap_usd=self.app.flightaware_cap_usd)
+        return tracking.Engine(tracking.Store(self.app.data_dir), client,
+                               self.registry)
+
+    def _untrack(self, user) -> dict:
+        """Stop what this tenant's frame is tracking. A flight typed in
+        here stops for this frame alone. A flight from the list is shared
+        with every frame that follows the list, so only the list's owner
+        may end it."""
+        tenant = user["tenant"]
+        engine = self._engine()
+        session = tracking.for_tenant(engine.store, self.registry, tenant)
+        if session is None:
+            return {"ok": True, "message": "Nothing was being tracked."}
+        if not session.manual and session.owner != tenant["id"]:
+            return {"ok": False, "message":
+                    f"{session.label} is on the traveller's flight list; it "
+                    "leaves the frame by itself half an hour after landing."}
+        engine.stop(session.key, "stopped from the dashboard")
+        return {"ok": True, "message": "Tracking stopped."}
 
     def _deny(self, status: int = 401) -> None:
         if self.command == "GET" and not self.path.startswith("/api"):
@@ -587,7 +610,10 @@ class Handler(BaseHTTPRequestHandler):
         status, payload = self.device.display(self._token(), headers,
                                               self._base_url())
         if status == 200:
-            print(f"frame -> {payload['_design']} ({payload['_why']}), "
+            # Which frame, what it was given and why: without the tenant
+            # this line could not tell two frames apart.
+            print(f"frame[{payload.pop('_tenant', '?')}] -> "
+                  f"{payload['_design']} ({payload['_why']}), "
                   f"sleep {payload['sleep_s']}s", flush=True)
         self._json(payload, status)
 
@@ -714,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "message": "cross-origin request "
                         "refused"}, 403)
             return
-        settings, selection, tracker = self._tenant_ctx(user)
+        settings, selection = self._tenant_ctx(user)
 
         if path == "/logout":
             cookie = self.headers.get("Cookie") or ""
@@ -724,16 +750,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.registry.session_destroy(value)
             self._json({"ok": True})
         elif path == "/api/track":
-            flight, message = tracker.start(str(body.get("flight", "")))
-            if flight is not None:
-                tracker.poll()
+            flight, message = self._engine().start_manual(
+                user["tenant"]["id"], str(body.get("flight", "")))
             self._json({"ok": flight is not None, "message": message})
         elif path == "/api/design":
             ok, message = selection.set(str(body.get("design", "")))
             self._json({"ok": ok, "message": message})
         elif path == "/api/untrack":
-            tracker.clear()
-            self._json({"ok": True, "message": "Tracking stopped."})
+            self._json(self._untrack(user))
         elif path == "/api/settings":
             self._json(self._save_settings(user, body))
         elif path == "/api/flights":
@@ -850,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
     # -- state ------------------------------------------------------------
 
     def _state(self, user) -> dict:
-        settings, selection, tracker = self._tenant_ctx(user)
+        settings, selection = self._tenant_ctx(user)
         out_dir = settings.out_dir
         now = time.time()
         designs = []
@@ -865,25 +889,29 @@ class Handler(BaseHTTPRequestHandler):
                            kb=round(st.st_size / 1024))
             designs.append(row)
 
-        tracking = None
-        flight = tracker.load()
-        if flight is not None and flight.status != "expired":
-            o = (flight.origin or {}).get("iata") or "???"
-            d = (flight.destination or {}).get("iata") or "???"
-            tracking = {
-                "label": flight.callsign_iata or flight.callsign,
+        tracked = None
+        flight = tracking.for_tenant(tracking.Store(self.app.data_dir),
+                                     self.registry, user["tenant"], now)
+        if flight is not None:
+            view = flight.view(now)
+            o = flight.place("origin").get("iata") or "???"
+            d = flight.place("destination").get("iata") or "???"
+            tracked = {
+                "label": flight.label,
                 "route": f"{o} to {d}",
-                "status": flight.status,
-                "status_text": STATUS_TEXT.get(flight.status, flight.status),
-                "progress": flight.progress,
-                "eta_minutes": flight.eta_minutes,
-                "panel_interval_s": flight.panel_interval_s,
+                "status": view.phase,
+                "status_text": STATUS_TEXT.get(view.phase, view.phase)
+                + (" (estimated)" if view.estimated else ""),
+                "estimated": view.estimated,
+                "progress": view.progress,
+                "eta_minutes": view.eta_minutes,
+                "panel_interval_s": view.panel_interval_s,
             }
 
         return {"designs": designs, "label": user["tenant"]["label"],
-                "tracking": tracking,
+                "tracking": tracked,
                 "selected": selection.current(),
-                "showing": selection.effective(tracking is not None),
+                "showing": selection.effective(tracked is not None),
                 "selectable": selection.selectable()}
 
 

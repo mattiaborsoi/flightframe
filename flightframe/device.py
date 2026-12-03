@@ -41,7 +41,7 @@ from . import firmware as firmware_mod
 from .config import AppConfig, for_tenant
 from .display import Selection
 from .registry import Registry
-from .tracking import Tracker
+from . import tracking
 
 PREFIX = "/device/v1"
 
@@ -71,6 +71,7 @@ class DeviceAPI:
         # button windows are per-frame, keyed by MAC. The single global float
         # this replaces meant any frame's button press sped up every frame.
         self._button_until: dict[str, float] = {}
+        self.store = tracking.Store(app.data_dir)
 
     # -- image identity ---------------------------------------------------
 
@@ -127,31 +128,48 @@ class DeviceAPI:
 
     # -- scheduling -------------------------------------------------------
 
-    def _sleep_s(self, settings, tz_name: str, mac: str,
-                 tracked) -> tuple[int, str]:
+    def _sleep_s(self, settings, tenant: dict, mac: str,
+                 view, now_s: float | None = None) -> tuple[int, str]:
         """How long the frame should sleep, and why (the why goes in the log).
 
-        `now` is computed in the tenant's timezone so a frame in Milan
-        sleeps by Milan's night, not the server's.
+        The night is the tenant's own: a frame in Milan sleeps by Milan's
+        clock, not the server's.
         """
-        if time.time() < self._button_until.get(mac, 0.0):
+        now_s = now_s or time.time()
+        if now_s < self._button_until.get(mac, 0.0):
             return BUTTON_SLEEP_S, "button window"
 
-        if tracked is not None:
-            return max(MIN_SLEEP_S, tracked.panel_interval_s), "tracking"
+        if view is not None:
+            # A tracked flight sets the pace day and night: a flight that
+            # leaves, flies or lands while the house is asleep is still
+            # followed to the end.
+            return max(MIN_SLEEP_S, view.panel_interval_s), "tracking"
+
+        # A listed flight about to take the glass. The renderer opens its
+        # session within a pass or two; look again shortly rather than
+        # sleeping through the start.
+        takeover = tracking.next_takeover(self.registry, tenant, now_s)
+        if takeover is not None and takeover <= now_s:
+            return 2 * MIN_SLEEP_S, "flight about to start"
 
         try:
-            now = datetime.now(ZoneInfo(tz_name))
+            now = datetime.fromtimestamp(now_s, ZoneInfo(tenant["tz"]))
         except (KeyError, ValueError):
-            now = datetime.now()
+            now = datetime.fromtimestamp(now_s)
         start, end = settings.awake_from, settings.awake_until
         if not (start <= now.time() <= end):
             target = now.replace(hour=start.hour, minute=start.minute,
                                  second=0, microsecond=0)
             if now.time() > end:
                 target += timedelta(days=1)
-            return (max(MIN_SLEEP_S, min(int((target - now).total_seconds()),
-                                         MAX_SLEEP_S)), "asleep until morning")
+            sleep_s = int((target - now).total_seconds())
+            why = "asleep until morning"
+            if takeover is not None and takeover - now_s < sleep_s:
+                # Wake for the flight, a few minutes in so the session is
+                # already open, instead of finding out at breakfast.
+                sleep_s = int(takeover - now_s) + 240
+                why = "asleep until a flight starts"
+            return max(MIN_SLEEP_S, min(sleep_s, MAX_SLEEP_S)), why
 
         return max(MIN_SLEEP_S, settings.refresh_minutes * 60), "normal"
 
@@ -194,11 +212,8 @@ class DeviceAPI:
             self._button_until[device["mac"]] = time.time() + BUTTON_WINDOW_S
 
         settings = for_tenant(self.app, tenant)
-        tracker = Tracker(settings.data_dir, settings.cache_dir,
-                          settings.user_agent)
-        tracked = tracker.load()
-        if tracked is not None and tracked.status == "expired":
-            tracked = None
+        tracked = tracking.for_tenant(self.store, self.registry, tenant)
+        view = tracked.view(time.time()) if tracked is not None else None
 
         battery = telemetry.get("battery_mv")
         low_battery = bool(battery and battery < LOW_BATTERY_MV)
@@ -223,8 +238,11 @@ class DeviceAPI:
         if low_battery:
             sleep_s, why = MAX_SLEEP_S, "low battery"
         else:
-            sleep_s, why = self._sleep_s(settings, tenant["tz"],
-                                         device["mac"], tracked)
+            sleep_s, why = self._sleep_s(settings, tenant, device["mac"],
+                                         view)
+            if view is not None and why == "tracking":
+                why = (f"tracking {tracked.label}, {view.phase}"
+                       + (" estimated" if view.estimated else ""))
 
         # Either a complete {url, sha256, version} object or null. The frame
         # fails the whole poll on anything else (see firmware.py), and a frame
@@ -242,6 +260,7 @@ class DeviceAPI:
             "firmware": firmware,
             "reset": False,
             "_design": design,      # ignored by firmware, useful in the log
+            "_tenant": tenant["id"],
             "_why": why,
         }
 
