@@ -169,6 +169,22 @@ class FlightPoster(unittest.TestCase):
             for jargon in ("ALT", "SPD", "VEL", "HDG 262°", "ROTTA 262°"):
                 self.assertNotIn(jargon, said)
 
+    def test_an_unknown_type_code_is_not_a_headline(self):
+        """A type the table does not know came out as "C208" in 52 px
+        display type. It stays in the banner; the cell says something a
+        reader can use."""
+        for phase in (SCHEDULED, AIRBORNE, LANDED):
+            s = session(phase, self.now)
+            s.aircraft_type = "c208"
+            if phase == AIRBORNE:
+                s.last_ok_at = self.now - 3 * 3600      # no live data
+            foot = ("Next", "New York → London", "BA112 · 12/Dec/2026 · 18:30")
+            for family, size, content in texts(self.draw(s, footnote=foot)):
+                if "C208" in content.upper():
+                    self.assertEqual(family, "IBM Plex Mono", content)
+                    self.assertLess(size, 30, content)
+            self.assertNotIn("None", self.draw(s))
+
     def test_a_long_airline_name_does_not_run_into_the_phase(self):
         s = session(SCHEDULED, self.now)
         s.hint = {"airline": "Scandinavian Airlines System Denmark Norway"}
@@ -290,8 +306,8 @@ class RouteMap(unittest.TestCase):
     def test_the_coastline_puts_airports_on_land(self):
         """The first map was sketched by hand and had Rome in the sea."""
         # City centres, not runways: Fiumicino, Nice and Kansai sit on the
-        # shore or on reclaimed land, within the 0.08° the outline is
-        # thinned by (about three pixels at the tightest zoom).
+        # shore or on reclaimed land, within the 0.04° the outline is
+        # thinned by (under two pixels at the tightest zoom).
         for name, lat, lon in (("Rome", 41.9, 12.5), ("London", 51.5, -0.1),
                                ("Basel", 47.56, 7.59), ("Paris", 48.86, 2.35),
                                ("Seoul", 37.57, 126.98), ("Milan", 45.46, 9.19),
@@ -360,6 +376,8 @@ class ChargePoster(unittest.TestCase):
             said = texts(svg)
             for line in charge.STRINGS[lang]:
                 self.assertIn(line, [t for _, _, t in said])
+            # The frame knows only that the voltage is low: no figures.
+            self.assertFalse([t for _, _, t in said if "%" in t])
             for _, size, content in said:
                 self.assertGreaterEqual(size, 23.0, content)
 

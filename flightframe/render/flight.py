@@ -50,6 +50,8 @@ T = {
         "dep_status": "DEPARTURE",
         "dep_gate_box": "TERMINAL & GATE",
         "aircraft_box": "AIRCRAFT",
+        "flight_box": "FLIGHT",
+        "airline_box": "AIRLINE",
         "arrival_box": "ARRIVAL",
         "departure_box": "DEPARTURE",
         "distance_box": "DISTANCE FLOWN",
@@ -90,6 +92,8 @@ T = {
         "dep_status": "PARTENZA",
         "dep_gate_box": "TERMINAL E USCITA",
         "aircraft_box": "AEREO",
+        "flight_box": "VOLO",
+        "airline_box": "COMPAGNIA",
         "arrival_box": "ARRIVO",
         "departure_box": "PARTENZA",
         "distance_box": "DISTANZA PERCORSA",
@@ -178,8 +182,11 @@ def render(
     accent = {SCHEDULED: blue, AIRBORNE: green, LANDED: red}.get(view.phase, blue)
     brand = airlines.lookup(flight.airline_icao, flight.airline)
     # "Boeing 777-200" where there is room for it, the bare type code in
-    # the banner where there is not.
+    # the banner where there is not. Never blow up an unrecognised raw ICAO
+    # code (e.g. "C208") into a 52 px display headline.
+    raw_type = (flight.aircraft_type or "").strip().upper()
     craft_name = names.type_name(flight.aircraft_type) or ""
+    craft_known = bool(craft_name and craft_name.strip().upper() != raw_type)
 
     # Outer editorial border & full-bleed Phase Status Banner
     c.rect(52, 52, 1096, 1496, paper, stroke=ink, stroke_width="4")
@@ -365,11 +372,21 @@ def render(
             c.text(mid_x + 28, ledger_top + 174, f"{o_iata} · {o_city}", size=24, weight="400", family=MONO)
         else:
             c.text(mid_x + 28, ledger_top + 118, t["gate_pending"], size=32, weight="400")
-        c.text(86, ledger_mid + 48, t["aircraft_box"], size=23, weight="700", fill=blue, family=MONO)
-        c.text(86, ledger_mid + 112, craft_name, weight="700", family=DISPLAY,
-               size=fit(craft_name, 52, 486, family=DISPLAY, weight="700"))
-        c.text(86, ledger_mid + 160, " · ".join(x for x in (flight.registration, total_str) if x),
-               size=25, weight="400", family=MONO)
+        if craft_known:
+            c.text(86, ledger_mid + 48, t["aircraft_box"], size=23, weight="700", fill=blue, family=MONO)
+            c.text(86, ledger_mid + 112, craft_name, weight="700", family=DISPLAY,
+                   size=fit(craft_name, 52, 486, family=DISPLAY, weight="700"))
+            sched_sub = " · ".join(x for x in (flight.registration, total_str) if x)
+        else:
+            c.text(86, ledger_mid + 48, t["flight_box"], size=23, weight="700", fill=blue, family=MONO)
+            sched_main = flight.airline or total_str or flight.label
+            c.text(86, ledger_mid + 112, sched_main, weight="700", family=DISPLAY,
+                   size=fit(sched_main, 52, 486, family=DISPLAY, weight="700"))
+            sched_sub = " · ".join(
+                x for x in (flight.registration, total_str if flight.airline else "") if x
+            )
+        if sched_sub:
+            c.text(86, ledger_mid + 160, sched_sub, size=25, weight="400", family=MONO)
         draw_next_hop(mid_x, ledger_mid, 548)
 
     elif view.phase == LANDED:
@@ -385,26 +402,34 @@ def render(
         c.text(mid_x + 28, ledger_top + 48, t["distance_box"], size=23, weight="700", fill=blue, family=MONO)
         c.text(mid_x + 28, ledger_top + 124, total_str or "—", size=68, weight="700", family=DISPLAY)
         c.text(mid_x + 28, ledger_top + 174, t["completed"], size=25, weight="700", fill=red, family=MONO)
-        c.text(86, ledger_mid + 48, t["aircraft_box"], size=23, weight="700", fill=blue, family=MONO)
-        c.text(86, ledger_mid + 112, craft_name, weight="700", family=DISPLAY,
-               size=fit(craft_name, 52, 486, family=DISPLAY, weight="700"))
-        c.text(86, ledger_mid + 160, " · ".join(x for x in (flight.airline, flight.registration) if x),
-               size=25, weight="400", family=MONO)
+        if craft_known:
+            c.text(86, ledger_mid + 48, t["aircraft_box"], size=23, weight="700", fill=blue, family=MONO)
+            c.text(86, ledger_mid + 112, craft_name, weight="700", family=DISPLAY,
+                   size=fit(craft_name, 52, 486, family=DISPLAY, weight="700"))
+            landed_sub = " · ".join(x for x in (flight.airline, flight.registration) if x)
+        else:
+            c.text(86, ledger_mid + 48, t["airline_box"], size=23, weight="700", fill=blue, family=MONO)
+            landed_main = flight.airline or flight.label
+            c.text(86, ledger_mid + 112, landed_main, weight="700", family=DISPLAY,
+                   size=fit(landed_main, 52, 486, family=DISPLAY, weight="700"))
+            landed_sub = flight.registration or f"{o_iata} → {d_iata}"
+        if landed_sub:
+            c.text(86, ledger_mid + 160, landed_sub, size=25, weight="400", family=MONO)
         draw_next_hop(mid_x, ledger_mid, 548)
 
     else:
-        split_y = 1220
+        split_y = ledger_mid
         c.line(52, split_y, 1148, split_y, stroke=ink, width=2)
         c.line(mid_x, split_y, mid_x, ledger_bottom, stroke=ink, width=2)
         rem_str = (f"{units.from_km(remaining_km):,.0f} {units.distance_suffix}"
                    if remaining_km is not None else "—")
-        c.text(86, ledger_top + 46, t["remaining"], size=23, weight="700", fill=blue, family=MONO)
-        c.text(86, ledger_top + 126, rem_str, size=82, weight="700", family=DISPLAY)
+        c.text(86, ledger_top + 48, t["remaining"], size=23, weight="700", fill=blue, family=MONO)
+        c.text(86, ledger_top + 130, rem_str, size=82, weight="700", family=DISPLAY)
         sub_note = (t["est_note"] if view.estimated
                     else (t["of_total"].format(d=total_str, p=progress * 100) if total_str else ""))
-        c.text(86, ledger_top + 174, sub_note, size=27, weight="400", fill=red if view.estimated else ink)
+        c.text(86, ledger_top + 184, sub_note, size=27, weight="400", fill=red if view.estimated else ink)
 
-        bar_x, bar_y, bar_w, bar_h = 560, ledger_top + 88, 554, 34
+        bar_x, bar_y, bar_w, bar_h = 560, ledger_top + 96, 554, 34
         c.rect(bar_x, bar_y, bar_w, bar_h, paper, stroke=ink, stroke_width="4")
         c.rect(bar_x, bar_y, max(12, int(bar_w * progress)), bar_h, accent)
         for q in (0.25, 0.5, 0.75):
@@ -424,23 +449,24 @@ def render(
             if footnote:
                 # With a next flight in the cell beside this one, nothing
                 # else on the poster says what is flying: say it here.
-                c.text(86, split_y + 158, craft_name, weight="400",
-                       size=fit(craft_name, 28, 486, weight="400"))
-                c.text(86, split_y + 204,
-                       " · ".join(x for x in (flight.airline,
-                                              flight.registration) if x),
-                       size=24, weight="400", fill=blue, family=MONO)
+                if craft_known:
+                    c.text(86, split_y + 156, craft_name, weight="400",
+                           size=fit(craft_name, 28, 486, weight="400"))
+                est_meta = " · ".join(x for x in (flight.airline, flight.registration) if x)
+                if est_meta:
+                    c.text(86, split_y + (196 if craft_known else 160), est_meta,
+                           size=24, weight="400", fill=blue, family=MONO)
         else:
             ts_hh = f"{datetime.fromtimestamp(pos['ts'], now.tzinfo):%H:%M}" if pos.get("ts") else ""
             telem_hdr = t["telemetry_as_of"].format(hh=ts_hh) if ts_hh else t["telemetry"]
             c.text(86, split_y + 46, telem_hdr, size=23, weight="700", fill=blue, family=MONO)
-            c.text(86, split_y + 102, t["alt"], size=24, weight="700", fill=blue, family=SANS)
-            c.text(224, split_y + 104, units.altitude_str(pos["alt_ft"]) if pos.get("alt_ft") else "—",
+            c.text(86, split_y + 108, t["alt"], size=24, weight="700", fill=blue, family=SANS)
+            c.text(224, split_y + 110, units.altitude_str(pos["alt_ft"]) if pos.get("alt_ft") else "—",
                    size=32, weight="700", family=MONO)
-            c.text(568, split_y + 102, _vs_note(pos, t), size=24, weight="400", anchor="end")
-            c.line(86, split_y + 128, 568, split_y + 128, stroke=blue, width=2)
-            c.text(86, split_y + 174, t["spd"], size=24, weight="700", fill=blue, family=SANS)
-            c.text(224, split_y + 176, units.speed_str(pos["gs"]) if pos.get("gs") else "—",
+            c.text(568, split_y + 108, _vs_note(pos, t), size=24, weight="400", anchor="end")
+            c.line(86, split_y + 134, 568, split_y + 134, stroke=blue, width=2)
+            c.text(86, split_y + 190, t["spd"], size=24, weight="700", fill=blue, family=SANS)
+            c.text(224, split_y + 192, units.speed_str(pos["gs"]) if pos.get("gs") else "—",
                    size=32, weight="700", family=MONO)
         draw_next_hop(mid_x, split_y, 548)
 

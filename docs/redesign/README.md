@@ -13,9 +13,9 @@ names, eight queued flights, two flights with a gate and nautical miles, a
 route across the date line, airports the map does not know, a short hop in
 Italy.
 
-These are round 2 of the design. The map's land is real coastline data:
-Natural Earth 1:50m land, thinned to about 14,000 points by
-`tools/build_land.py` (0.08 degree tolerance, islands with a bounding box
+These are round 3 of the design. The map's land is real coastline data:
+Natural Earth 1:50m land, thinned to about 22,000 points by
+`tools/build_land.py` (0.04 degree tolerance, islands with a bounding box
 under 0.35 degrees dropped) and stored in `flightframe/render/land.json`.
 Airports on the shore or on small or reclaimed islands (Fiumicino, Hong
 Kong, Kansai, Incheon) can show as a dot just off the coast.

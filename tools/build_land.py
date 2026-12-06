@@ -7,7 +7,7 @@ is in github.com/nvkelso/natural-earth-vector under geojson/). It is 1.6 MB
 and far more detailed than a 1028-pixel map can show, so this thins it:
 
   * each ring is simplified (Douglas-Peucker) to TOLERANCE degrees, about
-    three pixels at the tightest zoom the posters use;
+    two pixels at the tightest zoom the posters use;
   * islands too small to draw as more than a speck are dropped;
   * coordinates are rounded to two decimals, about a kilometre.
 
@@ -23,7 +23,7 @@ import math
 import sys
 from pathlib import Path
 
-TOLERANCE = 0.08          # degrees
+TOLERANCE = 0.04          # degrees
 MIN_DIAGONAL = 0.35       # degrees: a ring whose bounding box is smaller goes
 OUT = Path(__file__).resolve().parent.parent / "flightframe/render/land.json"
 
