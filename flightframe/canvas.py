@@ -22,17 +22,68 @@ from PIL import Image
 
 from . import palette
 
-# Cairo resolves these against the host's fonts. Inter first, everywhere:
-# the Dockerfile installs it (fonts-inter) and local previews want it too
-# (`brew install --cask font-inter`) so laptop renders, tests, and the
-# deployment share one set of glyph metrics. The fallbacks only exist so a
-# bare host still renders *something* — with visibly shifted layout.
+# Cairo resolves these against the host's fonts. Three faces, each with one
+# job: Barlow Condensed for the big things read from across the room (airport
+# codes, flight numbers, countdowns), Inter for sentences and names, IBM Plex
+# Mono for anything tabular (times, dates, labels). The Dockerfile installs
+# all three and local previews want them too
+# (`brew install --cask font-inter font-barlow-condensed font-ibm-plex-mono`)
+# so laptop renders, tests, and the deployment share one set of glyph
+# metrics. The fallbacks only exist so a bare host still renders
+# *something* — with visibly shifted layout.
+DISPLAY = "Barlow Condensed, Arial Narrow, Inter, DejaVu Sans, sans-serif"
 SANS = "Inter, Helvetica Neue, Helvetica, Arial, DejaVu Sans, sans-serif"
+MONO = "IBM Plex Mono, DejaVu Sans Mono, monospace"
 SERIF = "Georgia, Times New Roman, DejaVu Serif, serif"
 
 
 def esc(text: str) -> str:
     return html.escape(str(text), quote=True)
+
+
+_MEASURE = None
+
+
+def measure(text: str, size: float, *, family: str = SANS,
+            weight: str = "400", spacing: float = 0.0) -> float:
+    """How wide cairo will draw `text`, in pixels.
+
+    The posters used to guess (0.6 em a glyph), which is fine for one face
+    and wrong for a condensed one next to a monospace one. This asks cairo
+    itself, the same way CairoSVG does when it draws: first family in the
+    list, and only two weights, regular below 550 and bold from there up.
+    """
+    global _MEASURE
+    text = str(text)
+    if not text:
+        return 0.0
+    try:
+        import cairocffi as cairo
+        if _MEASURE is None:
+            _MEASURE = cairo.Context(
+                cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1))
+        first = family.split(",")[0].strip("\"' ")
+        bold = weight in ("bold", "bolder") or (
+            str(weight).isdigit() and int(weight) >= 550)
+        _MEASURE.select_font_face(
+            first, cairo.FONT_SLANT_NORMAL,
+            cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL)
+        _MEASURE.set_font_size(size)
+        width = _MEASURE.text_extents(text)[4]
+    except Exception:       # no cairo here (a bare test host): guess
+        width = 0.58 * size * len(text)
+    return width + spacing * max(len(text) - 1, 0)
+
+
+def fit(text: str, size: float, max_width: float, *, family: str = SANS,
+        weight: str = "400", spacing: float = 0.0,
+        floor: float = 23.0) -> float:
+    """The largest size up to `size` at which `text` fits in `max_width`,
+    never below `floor`: smaller than that does not survive the panel."""
+    width = measure(text, size, family=family, weight=weight, spacing=spacing)
+    if width <= max_width or width <= 0:
+        return size
+    return max(floor, size * max_width / width)
 
 
 @dataclass
@@ -73,6 +124,18 @@ class Canvas:
             f'text-anchor="{anchor}" letter-spacing="{spacing}" '
             f'xml:space="preserve">{esc(content)}</text>'
         )
+
+    def run(self, x, y, parts, size=32, fill=palette.INK, *,
+            weight="400", gap=0.0) -> float:
+        """Several pieces of text on one baseline, each in its own face:
+        `parts` is [(text, family), ...]. For the one case a single face
+        cannot carry, a route arrow between two names set in a display
+        face that has no arrow. Returns the x where the run ends."""
+        for content, family in parts:
+            self.text(x, y, content, size=size, fill=fill, family=family,
+                      weight=weight)
+            x += measure(content, size, family=family, weight=weight) + gap
+        return x
 
     def halo_text(self, x, y, content, size=32, fill=palette.INK, *,
                   anchor="start", weight="400", halo=palette.PAPER,

@@ -1,0 +1,265 @@
+"""The two posters as pictures: what must stay true of the drawing however
+the layout changes. Layout itself is judged by eye (tools/preview_posters.py);
+these are the mistakes that a look at one sample render does not catch.
+
+Run with:  python -m unittest discover tests
+"""
+from __future__ import annotations
+
+import re
+import time
+import unittest
+from datetime import date, datetime, timedelta
+
+from flightframe import canvas, names, units
+from flightframe.render import flight, next as board, world_map
+from flightframe.tracking import AIRBORNE, LANDED, SCHEDULED, Session
+
+M = units.get("metric")
+
+
+class NoShapes:
+    def get(self, code):
+        return None
+
+
+def session(phase: str, now: float) -> Session:
+    s = Session(key="row1", flight_no="BA117", owner="t", created_at=now,
+                fa_flight_id="BAW117-1-airline-1p", ident_iata="BA117",
+                ident_icao="BAW117", airline_icao="BAW",
+                origin={"iata": "LHR", "city": "London", "tz": "Europe/London"},
+                destination={"iata": "JFK", "city": "New York",
+                             "tz": "America/New_York"},
+                registration="G-VIIF", aircraft_type="B772", phase=phase,
+                route_km=5546.0, last_try_at=now - 60, last_ok_at=now - 60)
+    s.times = {"sched_out": now + 3600, "est_out": now + 3600,
+               "sched_on": now + 9 * 3600, "est_on": now + 9 * 3600}
+    if phase != SCHEDULED:
+        s.times.update(act_out=now - 4 * 3600, act_off=now - 4 * 3600 + 900,
+                       est_on=now + 3 * 3600)
+        s.position = {"lat": 52.0, "lon": -38.5, "alt_ft": 37_000.0,
+                      "gs": 480.0, "heading": 262, "change": "-",
+                      "ts": now - 120}
+    if phase == LANDED:
+        s.times["act_on"] = now - 300
+    return s
+
+
+def texts(svg: str) -> list[tuple[str, float, str]]:
+    """(first font family, size, content) of every piece of text."""
+    out = []
+    for m in re.finditer(r'<text [^>]*font-family="([^",]+)[^"]*"[^>]*'
+                         r'font-size="([\d.]+)"[^>]*>([^<]*)</text>', svg):
+        out.append((m.group(1), float(m.group(2)), m.group(3)))
+    return out
+
+
+def rows(n: int, start: date) -> list[dict]:
+    return [dict(id=i, flight_no=f"SK{900 + i}",
+                 date=str(start + timedelta(days=2 + 5 * i)), dep_time="12:15",
+                 arr_time="07:30", arr_day_offset=1, origin="CPH",
+                 destination="SFO", origin_city="Copenhagen",
+                 destination_city="San Francisco", aircraft="Airbus A350-900",
+                 airline_icao="SAS", airline_name="SAS") for i in range(n)]
+
+
+class FlightPoster(unittest.TestCase):
+    def setUp(self):
+        self.now = time.time()
+        self.at = datetime.fromtimestamp(self.now).astimezone()
+
+    def draw(self, s, at=None, **kw):
+        kw.setdefault("lang", "en")
+        return flight.render(s, label="Test", shapes=NoShapes(), units=M,
+                             now=at or self.at, **kw).svg()
+
+    def test_landed_poster_is_byte_stable(self):
+        """The landed poster used to count down its own thirty minutes on
+        the glass, and so repainted the panel every time it was looked at."""
+        s = session(LANDED, self.now)
+        self.assertEqual(self.draw(s),
+                         self.draw(s, self.at + timedelta(minutes=12)))
+
+    def test_every_phase_in_both_languages_with_and_without_a_next_flight(self):
+        foot = ("Next", "New York → London", "BA112 · 12/Dec/2026 · 18:30")
+        for phase in (SCHEDULED, AIRBORNE, LANDED):
+            for lang in ("en", "it"):
+                for footnote in (foot, None):
+                    with self.subTest(phase=phase, lang=lang, foot=bool(footnote)):
+                        svg = self.draw(session(phase, self.now), lang=lang,
+                                        footnote=footnote)
+                        self.assertNotIn("None", svg)
+                        self.assertIn("LHR", svg)
+                        self.assertIn("JFK", svg)
+
+    def test_the_aircraft_is_named_not_coded(self):
+        svg = self.draw(session(SCHEDULED, self.now))
+        self.assertIn("Boeing 777-200", svg)
+
+    def test_no_dead_cells_before_take_off_or_after_landing(self):
+        """Half the old poster was three stat boxes showing a dash for the
+        two hours before take-off."""
+        for phase in (SCHEDULED, LANDED):
+            dashes = [t for _, _, t in texts(self.draw(session(phase, self.now)))
+                      if t.strip() == "—"]
+            self.assertEqual(dashes, [], phase)
+
+    def test_nothing_is_set_smaller_than_the_panel_can_hold(self):
+        s = session(AIRBORNE, self.now)
+        s.hint = {"airline": "Scandinavian Airlines System"}
+        s.origin["city"], s.destination["city"] = "Rio de Janeiro", "San Francisco"
+        foot = ("Next", "San Francisco → Rio de Janeiro",
+                "UA1234 · 14/Dec/2026 · 09:10")
+        for lang in ("en", "it"):
+            for family, size, content in texts(self.draw(s, lang=lang,
+                                                         footnote=foot)):
+                self.assertGreaterEqual(size, 23.0, content)
+
+    def test_the_display_face_is_never_asked_for_an_arrow(self):
+        """Barlow Condensed has no arrow glyph; one set in it prints as an
+        empty box. The route to the next flight is where it happened."""
+        foot = ("Next", "New York → London", "BA112 · 12/Dec/2026 · 18:30")
+        for phase in (SCHEDULED, AIRBORNE, LANDED):
+            for family, _, content in texts(self.draw(session(phase, self.now),
+                                                      footnote=foot)):
+                if family == "Barlow Condensed":
+                    self.assertNotIn("→", content)
+
+    def test_long_text_is_fitted_to_its_column(self):
+        s = session(SCHEDULED, self.now)
+        s.terminal_origin, s.gate_origin = "5", "B36"
+        svg = self.draw(s, lang="it")
+        where = [(f, size, t) for f, size, t in texts(svg) if "Uscita B36" in t]
+        self.assertTrue(where)
+        for family, size, content in where:
+            if family == "Barlow Condensed":
+                self.assertLessEqual(
+                    canvas.measure(content, size, family=canvas.DISPLAY,
+                                   weight="700"), 490)
+
+    def test_a_long_airline_name_does_not_run_into_the_phase(self):
+        s = session(SCHEDULED, self.now)
+        s.hint = {"airline": "Scandinavian Airlines System Denmark Norway"}
+        s.airline_icao = "ZZZ"
+        svg = self.draw(s, lang="it")                 # the longest phase word
+        mono = [(size, t) for f, size, t in texts(svg)
+                if f == "IBM Plex Mono" and "G-VIIF" in t and "·" in t]
+        phase_w = canvas.measure("NON ANCORA IN VOLO", 54,
+                                 family=canvas.DISPLAY, weight="700", spacing=2)
+        for size, content in mono[:1]:
+            self.assertLessEqual(
+                canvas.measure(content, size, family=canvas.MONO, weight="600"),
+                1114 - 86 - phase_w - 40)
+
+
+class TravelBoard(unittest.TestCase):
+    def test_every_length_of_list_in_both_languages(self):
+        today = date(2026, 12, 6)
+        now = datetime(2026, 12, 6, 12, 0)
+        for n in range(0, 10):
+            for lang in ("en", "it"):
+                with self.subTest(n=n, lang=lang):
+                    svg = board.render(rows(n, today), name="Sam", lang=lang,
+                                       now=now, shapes=None).svg()
+                    self.assertNotIn("None", svg)
+                    for _, size, content in texts(svg):
+                        self.assertGreaterEqual(size, 23.0, content)
+
+    def test_the_board_is_byte_stable_within_a_day(self):
+        today = date(2026, 12, 6)
+        a = board.render(rows(3, today), name="Sam",
+                         now=datetime(2026, 12, 6, 8, 0)).svg()
+        b = board.render(rows(3, today), name="Sam",
+                         now=datetime(2026, 12, 6, 21, 40)).svg()
+        self.assertEqual(a, b)
+
+    def test_yellow_never_carries_pale_text(self):
+        """Within a week the banner is yellow, and paper-coloured type on
+        yellow cannot be read on this panel: it must switch to ink."""
+        label, band, ink = board._countdown(5, board.STRINGS["en"])
+        self.assertEqual(band, "yellow")
+        self.assertEqual(ink, board.palette.INK)
+        for days in (0, 1, 30):
+            _, band, ink = board._countdown(days, board.STRINGS["en"])
+            self.assertNotEqual(band, "yellow")
+            self.assertEqual(ink, board.palette.PAPER)
+
+    def test_booked_aircraft_names_still_find_their_shape(self):
+        """The row says "Airbus A350-900"; the shape library wants A359.
+        Passing the name straight through draws no aeroplane at all."""
+        asked = []
+
+        class Shapes:
+            def get(self, code):
+                asked.append(code)
+                return None
+
+        board.render(rows(2, date(2026, 12, 6)), name="Sam",
+                     now=datetime(2026, 12, 6, 12, 0), shapes=Shapes())
+        self.assertIn("A359", asked)
+        self.assertNotIn("Airbus A350-900", asked)
+
+
+class RouteMap(unittest.TestCase):
+    def test_distance(self):
+        km = world_map.haversine_km(world_map.lookup_airport("LHR"),
+                                    world_map.lookup_airport("JFK"))
+        self.assertAlmostEqual(km, 5540, delta=40)
+
+    def test_a_route_across_the_date_line_stays_in_one_piece(self):
+        arc = world_map._unwrap(world_map.great_circle_points(
+            world_map.lookup_airport("HND"), world_map.lookup_airport("LAX")))
+        lons = [lon for _, lon in arc]
+        self.assertLess(max(lons) - min(lons), 180)
+        self.assertTrue(all(abs(b - a) < 20 for a, b in zip(lons, lons[1:])))
+
+    def test_unknown_airports_still_draw_a_route(self):
+        c = canvas.Canvas()
+        world_map.render_route_map(c, x=86, y=332, width=1028, height=460,
+                                   origin_iata="XQP", dest_iata="ZZZ")
+        self.assertIn("XQP", c.svg())
+        self.assertIn("ZZZ", c.svg())
+
+    def test_the_flown_line_ends_at_the_aeroplane(self):
+        """Progress comes from the clock, the position from a radar return
+        a few minutes old; drawn separately they disagree on the glass."""
+        drawn = []
+
+        class Shape:
+            def group(self, x, y, size, **kw):
+                drawn.append((x, y))
+                return ""
+
+        c = canvas.Canvas()
+        world_map.render_route_map(
+            c, x=86, y=332, width=1028, height=460, origin_iata="LHR",
+            dest_iata="JFK", progress=0.9, live_pos=(52.0, -20.0),
+            heading=270, aircraft_shape=Shape(), show_plane=True)
+        flown = re.findall(r'<polyline points="([^"]+)"[^>]*stroke-width="6.0"',
+                           c.svg())
+        self.assertTrue(flown and drawn)
+        end_x, end_y = map(float, flown[0].split()[-1].split(","))
+        self.assertLess(abs(end_x - drawn[0][0]), 40)
+        self.assertLess(abs(end_y - drawn[0][1]), 40)
+
+
+class Type(unittest.TestCase):
+    def test_measure_and_fit(self):
+        wide = canvas.measure("Terminal 5 · Uscita B36", 60,
+                              family=canvas.DISPLAY, weight="700")
+        self.assertGreater(wide, 0)
+        self.assertEqual(canvas.fit("LHR", 60, 900, family=canvas.DISPLAY), 60)
+        fitted = canvas.fit("Terminal 5 · Uscita B36", 60, wide / 2,
+                            family=canvas.DISPLAY, weight="700")
+        self.assertAlmostEqual(fitted, 30, delta=1)
+        self.assertEqual(canvas.fit("x" * 400, 60, 100), 23.0)
+
+    def test_type_names(self):
+        self.assertEqual(names.type_name("B772"), "Boeing 777-200")
+        self.assertEqual(names.type_name("a20n"), "Airbus A320neo")
+        self.assertEqual(names.type_name("C208"), "C208")
+        self.assertIsNone(names.type_name(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -235,3 +235,44 @@ def aircraft(model: str | None) -> str | None:
     s = _MAX.sub(lambda m: f"MAX {m.group(1)}", s)
     s = s.replace("Airbus Industrie", "Airbus")
     return s.strip() or None
+
+
+# ICAO type code -> the name a passenger would recognise. FlightAware and
+# the shape library speak in codes ("B772"); nobody reading a frame does.
+# The common airliners only: an unknown code is printed as it is.
+_TYPE_NAMES = {
+    "A318": "Airbus A318", "A319": "Airbus A319", "A320": "Airbus A320",
+    "A321": "Airbus A321", "A19N": "Airbus A319neo", "A20N": "Airbus A320neo",
+    "A21N": "Airbus A321neo", "A332": "Airbus A330-200",
+    "A333": "Airbus A330-300", "A338": "Airbus A330-800",
+    "A339": "Airbus A330-900", "A343": "Airbus A340-300",
+    "A346": "Airbus A340-600", "A359": "Airbus A350-900",
+    "A35K": "Airbus A350-1000", "A388": "Airbus A380",
+    "BCS1": "Airbus A220-100", "BCS3": "Airbus A220-300",
+    "B737": "Boeing 737-700", "B738": "Boeing 737-800",
+    "B739": "Boeing 737-900", "B38M": "Boeing 737 MAX 8",
+    "B39M": "Boeing 737 MAX 9", "B3XM": "Boeing 737 MAX 10",
+    "B744": "Boeing 747-400", "B748": "Boeing 747-8",
+    "B752": "Boeing 757-200", "B753": "Boeing 757-300",
+    "B763": "Boeing 767-300", "B764": "Boeing 767-400",
+    "B772": "Boeing 777-200", "B77L": "Boeing 777-200LR",
+    "B773": "Boeing 777-300", "B77W": "Boeing 777-300ER",
+    "B778": "Boeing 777-8", "B779": "Boeing 777-9",
+    "B788": "Boeing 787-8", "B789": "Boeing 787-9", "B78X": "Boeing 787-10",
+    "E170": "Embraer 170", "E75L": "Embraer 175", "E75S": "Embraer 175",
+    "E190": "Embraer 190", "E195": "Embraer 195",
+    "E290": "Embraer 190-E2", "E295": "Embraer 195-E2",
+    "CRJ7": "Bombardier CRJ700", "CRJ9": "Bombardier CRJ900",
+    "CRJX": "Bombardier CRJ1000", "AT45": "ATR 42", "AT46": "ATR 42",
+    "AT72": "ATR 72", "AT75": "ATR 72", "AT76": "ATR 72",
+    "DH8D": "De Havilland Dash 8-400", "SU95": "Sukhoi Superjet 100",
+}
+
+
+def type_name(code: str | None) -> str | None:
+    """"B772" -> "Boeing 777-200"; an unknown code comes back unchanged
+    and None stays None."""
+    if not code:
+        return None
+    code = str(code).strip().upper()
+    return _TYPE_NAMES.get(code, code) or None

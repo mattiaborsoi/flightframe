@@ -53,16 +53,27 @@ def _render_flight(session, registry, tenant, settings, lib) -> None:
     except (KeyError, ValueError):
         now = datetime.now().astimezone()
     line = flight_design.schedule_line(session, tenant["tz"], lang)
-    if line is None and session.row_id is not None:
-        # FlightAware has not answered yet: the list's own times will do.
+    coords = None
+    if session.row_id is not None:
         for row in registry.flights_for(tenant["id"], resolve_follow=True):
-            if row["id"] == session.row_id:
+            if row["id"] != session.row_id:
+                continue
+            if line is None:
+                # FlightAware has not answered yet: the list's own times
+                # will do.
                 line = _schedule_line(row, tenant)
-                break
+            # The dated schedule knows where both airports are; the map
+            # falls back to its own small table when it does not.
+            coords = tuple(
+                (row[f"{side}_lat"], row[f"{side}_lon"])
+                if row.get(f"{side}_lat") is not None
+                and row.get(f"{side}_lon") is not None else None
+                for side in ("origin", "destination"))
+            break
     c = flight_design.render(
         session, label=settings.label, shapes=lib, units=settings.units,
         now=now, footnote=_next_flight_line(registry, tenant, session),
-        schedule_line=line, lang=lang)
+        schedule_line=line, lang=lang, coords=coords)
     canvas_mod.render(c, settings.out_dir, "flight")
 
 

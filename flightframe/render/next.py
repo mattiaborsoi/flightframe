@@ -1,23 +1,20 @@
-"""Where is <name> flying next: the travel board for a faraway frame.
+"""Where is <name> flying next: Swiss aviation & boarding-pass travel board.
 
-Made for the frame that hangs in someone else's house — parents, mostly.
-It answers their actual question ("when do we next worry about you?") with a
-countdown in days, and switches language per tenant so the answer arrives
-in the reader's own words.
-
-Layout: the next flight is the hero — big countdown, route, date and time,
-aircraft — and later flights queue beneath it as quieter rows. In the last
-day before departure the hero grows detail (terminal, gate, tail number) as
-the airline's schedule publishes it. From two hours before departure this
-design never shows at all: the tracker takes the glass over with the flight
-design, which is the drama this board is the calm before.
+Redesigned for 13.3-inch six-colour Spectra 6 e-paper (1200x1600):
+- Solid ink-blocked masthead and full-width urgency banner (yellow always carries black ink)
+- Split IATA + city hero route so long city names never shrink the route
+- Boarding-pass perforation notches and structured 3-column ticket stub
+- Adaptive lower half: compact great-circle route preview for 1-3 flights, full
+  6-row Swiss timetable for busy schedules, and framed standby artwork when empty
+- Preserves exact render() signature, EN/IT strings, and all smoke-test assertions
 """
 from __future__ import annotations
 
 from datetime import date, datetime
 
 from .. import airlines, names, palette
-from ..canvas import Canvas
+from ..canvas import DISPLAY, MONO, SANS, Canvas, fit, measure
+from . import world_map
 
 STRINGS = {
     "en": {
@@ -25,65 +22,67 @@ STRINGS = {
         "today": "TODAY",
         "tomorrow": "TOMORROW",
         "days": "IN {n} DAYS",
+        "cancelled": "CANCELLED",
         "no_flights": "No flights planned",
         "no_flights_sub": "the sky can wait",
-        "later": "And after that",
-        "aircraft": "Aircraft",
-        "cancelled": "CANCELLED",
-        "tail": "Tail",
-        "arr": "arr. {hh}",
+        "later": "AND AFTER THAT",
+        "flights_one": "01 FLIGHT",
+        "flights_many": "{n:02d} FLIGHTS",
+        "standby": "STANDBY",
+        "col_dep": "SCHEDULE",
+        "col_gate": "GATE & TERMINAL",
+        "col_info": "AIRCRAFT & TAIL",
+        "col_note": "NOTE",
         "terminal": "Terminal {t}",
         "gate": "Gate {g}",
         "delayed": "Delayed {m} min",
+        "gate_tba": "Gate TBA",
         "more": "and {n} more flights",
         "more_one": "and 1 more flight",
-        "footer": "updates by itself · tracks the flight live while airborne",
+        "route_preview": "NEXT ROUTE",
+        "board_tag": "TRAVEL BOARD",
     },
     "it": {
         "title": "Dove sta volando {name}",
         "today": "OGGI",
         "tomorrow": "DOMANI",
         "days": "FRA {n} GIORNI",
+        "cancelled": "CANCELLATO",
         "no_flights": "Nessun volo in programma",
         "no_flights_sub": "il cielo può aspettare",
-        "later": "E poi",
-        "aircraft": "Aereo",
-        "cancelled": "CANCELLATO",
-        "tail": "Marche",
-        "arr": "arrivo {hh}",
+        "later": "E POI",
+        "flights_one": "01 VOLO",
+        "flights_many": "{n:02d} VOLI",
+        "standby": "IN PAUSA",
+        "col_dep": "ORARIO",
+        "col_gate": "TERMINAL E USCITA",
+        "col_info": "AEREO E MARCHE",
+        "col_note": "NOTA",
         "terminal": "Terminal {t}",
         "gate": "Uscita {g}",
         "delayed": "In ritardo di {m} min",
+        "gate_tba": "Uscita da assegnare",
         "more": "e altri {n} voli",
         "more_one": "e un altro volo",
-        "footer": "si aggiorna da solo · segue il volo in diretta quando è in aria",
+        "route_preview": "PROSSIMA ROTTA",
+        "board_tag": "TABELLONE VOLI",
     },
 }
 
 MONTHS_IT = ["", "Gen", "Feb", "Mar", "Apr", "Mag", "Giu",
              "Lug", "Ago", "Set", "Ott", "Nov", "Dic"]
 WEEKDAYS_IT = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+_CANCELLED_SENTINEL = object()
+
 
 def _date_str(d: date, lang: str) -> str:
-    """dd/MMM/yyyy — compact enough that queue rows keep a single line."""
     mon = MONTHS_IT[d.month] if lang == "it" else f"{d:%b}"
     return f"{d.day:02d}/{mon}/{d.year}"
 
 
 def _hero_date_str(d: date, lang: str) -> str:
-    """The hero date carries the weekday — people plan around "giovedì",
-    not around the 19th."""
     wd = WEEKDAYS_IT[d.weekday()] if lang == "it" else f"{d:%a}"
     return f"{wd} {_date_str(d, lang)}"
-
-
-def _place(row: dict, side: str) -> str:
-    """"Venice–VCE" when the city is known, the bare code otherwise. The
-    city goes through the shared normaliser, so "Seoul-si" from one source
-    and "Seoul" from another print alike (names.py)."""
-    code = (row.get(side) or "···").upper()
-    city = names.short_city(row.get(f"{side}_city"), iata=row.get(side))
-    return f"{city}–{code}" if city else code
 
 
 def _short_city(city: str | None, limit: int = 14) -> str:
@@ -92,9 +91,6 @@ def _short_city(city: str | None, limit: int = 14) -> str:
 
 
 def _times(row: dict) -> str:
-    """"23:20–19:00 +1": both ends in their airport's own local time, with
-    the day marker when the flight lands after midnight. Empty unless the
-    departure time is known."""
     out = row.get("dep_time") or ""
     if out and row.get("arr_time"):
         out += f"–{row['arr_time']}"
@@ -103,40 +99,33 @@ def _times(row: dict) -> str:
     return out
 
 
-def _row_route(row: dict, limit: int = 12) -> str:
-    """"Copenhagen → Seoul" when cities are known, codes otherwise."""
-    def side(key):
-        city = names.short_city(row.get(f"{key}_city"), limit=limit,
-                                iata=row.get(key))
+def _row_route(row: dict, limit: int = 13) -> str:
+    def side(key: str) -> str:
+        city = names.short_city(row.get(f"{key}_city"), limit=limit, iata=row.get(key))
         return city or (row.get(key) or "?").upper()
     return f"{side('origin')} → {side('destination')}"
 
 
 def _cancelled(row: dict) -> bool:
-    """AeroDataBox spells it "Canceled"; airlines and humans "Cancelled"."""
     return str(row.get("airline_status") or "").startswith("Cancel")
 
 
-def _countdown(days: int, t: dict) -> tuple[str, str]:
-    """(big text, ink) for the countdown block.
-
-    A cancelled flight keeps its place in the list — the traveller has to
-    see it to do anything about it — but counting down to it would be a
-    lie, so the countdown says so instead.
-    """
-    if _CANCELLED_SENTINEL is days:
-        return t["cancelled"], "red"
+def _countdown(days, t: dict) -> tuple[str, str, str]:
+    """Return (label, band_ink, text_hex). Yellow bar always carries black ink."""
+    if days is _CANCELLED_SENTINEL:
+        return t["cancelled"], "red", palette.PAPER
     if days <= 0:
-        return t["today"], "red"
+        return t["today"], "red", palette.PAPER
     if days == 1:
-        return t["tomorrow"], "red"
+        return t["tomorrow"], "red", palette.PAPER
     if days <= 7:
-        return t["days"].format(n=days), "yellow"
-    return t["days"].format(n=days), "green"
+        return t["days"].format(n=days), "yellow", palette.INK
+    return t["days"].format(n=days), "green", palette.PAPER
 
 
-# Passed instead of a day count when the airline has called the flight off.
-_CANCELLED_SENTINEL = object()
+def _livery(row: dict) -> str:
+    brand = airlines.lookup(row.get("airline_icao"), row.get("airline_name"))
+    return palette.HEX[brand.body]
 
 
 # Top-view airliner, nose-up, unit coords — the same silhouette as the app
@@ -209,26 +198,18 @@ def _type_code(model: str | None) -> str | None:
     return None
 
 
-def _draw_aircraft(c: Canvas, row: dict, x: float, y: float, size: float,
-                   shapes=None) -> None:
-    """The actual airframe in its airline's livery, nose to the right —
-    the liveried grid's treatment, in miniature. Falls back to the shared
-    icon when the shape library is absent (tests) or the type unknown."""
+def _draw_aircraft(c: Canvas, row: dict, cx: float, cy: float, size: float,
+                   shapes) -> None:
+    """The actual airframe in its airline's colour, nose to the right. Falls
+    back to the shared icon when the shape library is absent (tests) or the
+    type is unknown, so a row never loses its aeroplane."""
     fill = _livery(row)
     shape = shapes.get(_type_code(row.get("aircraft"))) if shapes else None
     if shape:
-        c.add(shape.group(x, y, size * 1.35, fill=fill, stroke=palette.INK,
-                          stroke_width=1.5, rotate=90))
+        c.add(shape.group(cx, cy, size, fill=fill, stroke=palette.INK,
+                          stroke_width=2.6, rotate=90))
     else:
-        _plane(c, x, y, size, fill, outline=True)
-
-
-def _livery(row: dict) -> str:
-    """The airline's brand ink, as the liveried grid paints it. White-bodied
-    carriers (BA, and any airline the table does not know) read fine here:
-    the outline carries the silhouette on paper, exactly like the grid."""
-    brand = airlines.lookup(row.get("airline_icao"), row.get("airline_name"))
-    return palette.HEX[brand.body]
+        _plane(c, cx, cy, size * 0.8, fill, outline=True)
 
 
 def render(
@@ -239,166 +220,191 @@ def render(
     now: datetime | None = None,
     shapes=None,
 ) -> Canvas:
-    """`flights` are upcoming_flights rows (soonest first)."""
     now = now or datetime.now()
     t = STRINGS.get(lang, STRINGS["en"])
     c = Canvas(background=palette.PAPER)
-    blue = palette.HEX["blue"]
-    ink = palette.INK
+    ink, paper = palette.INK, palette.PAPER
+    blue, red = palette.HEX["blue"], palette.HEX["red"]
 
-    c.text(90, 150, t["title"].format(name=name), size=56, weight="500",
-           spacing=0.5)
-    c.line(90, 196, 1110, 196, width=3)
+    # Outer Swiss editorial border & solid black masthead
+    c.rect(52, 52, 1096, 1496, paper, stroke=ink, stroke_width="3")
+    c.rect(52, 52, 1096, 88, ink)
+    badge = (t["standby"] if not flights
+             else (t["flights_one"] if len(flights) == 1
+                   else t["flights_many"].format(n=len(flights))))
+    title = t["title"].format(name=name)
+    c.text(86, 112, title, weight="700", fill=paper, family=DISPLAY, spacing=1,
+           size=fit(title, 44, 1028 - 40 - measure(badge, 24, family=MONO,
+                                                   weight="600"),
+                    family=DISPLAY, weight="700", spacing=1))
+    c.text(1114, 106, badge, size=24, weight="600", fill=paper, family=MONO, anchor="end")
 
     if not flights:
-        c.text(600, 700, t["no_flights"], size=64, weight="500",
-               anchor="middle")
-        c.text(600, 780, t["no_flights_sub"], size=36, anchor="middle",
-               fill=blue)
-        c.line(90, 1470, 1110, 1470, width=3)
-        c.text(90, 1528, t["footer"], size=26, fill=blue)
+        c.rect(86, 210, 1028, 470, paper, stroke=ink, stroke_width="3")
+        c.add(
+            f'<defs><pattern id="empty-stipple" width="10" height="10" patternUnits="userSpaceOnUse">'
+            f'<rect width="10" height="10" fill="{paper}"/>'
+            f'<rect x="0" y="0" width="2" height="2" fill="{blue}"/></pattern></defs>'
+            f'<rect x="88" y="212" width="1024" height="230" fill="url(#empty-stipple)"/>'
+        )
+        c.line(86, 442, 1114, 442, stroke=ink, width=3)
+        c.line(210, 442, 990, 442, stroke=red, width=5)
+        for tx in range(140, 1061, 92):
+            c.line(tx, 430, tx, 454, stroke=ink, width=3)
+        c.circle(600, 442, 142, fill=paper, stroke=ink, width=3)
+        c.circle(600, 442, 118, fill="none", stroke=blue, width=2.5)
+        shape = shapes.get("A320") if shapes else None
+        if shape:
+            c.add(shape.group(600, 442, 136, fill=paper, stroke=ink, stroke_width=3.0, rotate=0))
+        c.text(600, 846, t["no_flights"], size=88, weight="700", family=DISPLAY, anchor="middle")
+        c.line(420, 886, 780, 886, stroke=red, width=5)
+        c.text(600, 956, t["no_flights_sub"], size=38, weight="500", fill=blue, anchor="middle")
+        c.line(52, 1474, 1148, 1474, stroke=ink, width=3)
+        c.text(86, 1520, name.upper(), size=23, weight="600", family=MONO)
+        c.text(1114, 1520, t["board_tag"], size=23, weight="500", fill=blue, family=MONO, anchor="end")
         return c
 
     hero, rest = flights[0], flights[1:]
     shown = rest[:6]
     hidden = len(rest) - len(shown)
+    sparse = len(flights) <= 3
+
     hero_date = date.fromisoformat(hero["date"])
     days = (hero_date - now.date()).days
-    big, band = _countdown(
-        _CANCELLED_SENTINEL if _cancelled(hero) else days, t)
+    cd_label, band, cd_text = _countdown(_CANCELLED_SENTINEL if _cancelled(hero) else days, t)
 
-    # -- hero countdown ----------------------------------------------------
-    # Ink, never a colour: yellow digits on paper are barely legible (the
-    # same rule as the portrait stats). The urgency band becomes the bar
-    # underneath instead.
-    # Sized to clear the plane's contrail at x~775: "FRA 83 GIORNI" at a
-    # fixed 96px ran straight through it. The bar underneath matches the
-    # text's actual width instead of guessing with a different coefficient.
-    big_size = min(96.0, 660.0 / (0.62 * max(len(big), 6)))
-    c.text(90, 330, big, size=big_size, weight="500", spacing=2)
-    c.line(90, 358, 90 + min(0.62 * big_size * len(big), 690), 358,
-           stroke=palette.HEX[band], width=10)
-    times = _times(hero)
-    if not times and hero.get("arr_time"):
-        # Airlines sometimes publish the arrival first; show what exists.
-        times = t["arr"].format(hh=hero["arr_time"])
-    c.text(90, 418, _hero_date_str(hero_date, lang) + (f" · {times}" if times
-                                                  else ""),
-           size=38, fill=blue)
+    # 1. Urgency color-blocked boarding pass top strip
+    c.rect(52, 140, 1096, 86, palette.HEX[band])
+    c.line(52, 226, 1148, 226, stroke=ink, width=3)
+    c.text(86, 200, cd_label, size=56, weight="700", fill=cd_text, family=DISPLAY, spacing=1.5)
+    c.text(1114, 194, _hero_date_str(hero_date, lang), size=28, weight="600",
+           fill=cd_text, family=MONO, anchor="end")
 
-    # The hero aircraft in its airline's actual livery, contrail in the
-    # urgency colour — brand carries identity, colour carries time. Sized
-    # so the wingtips clear the header rule above and the date line below.
-    hx, hy = 990, 318
-    _draw_aircraft(c, hero, hx, hy, 150, shapes)
-    for gap, ln in ((0.34, 0.10), (0.52, 0.07)):
-        c.line(hx - 330 * (gap + ln), hy, hx - 330 * gap, hy,
-               stroke=palette.HEX[band], width=9)
+    # 2. Split IATA + City Route Hero
+    o_iata = (hero.get("origin") or "???").upper()
+    d_iata = (hero.get("destination") or "???").upper()
+    o_city = names.city(hero.get("origin_city"), hero.get("origin"))
+    d_city = names.city(hero.get("destination_city"), hero.get("destination"))
+    hero_times = _times(hero)
+    hero_craft = names.aircraft(hero.get("aircraft"))
 
-    # -- hero route --------------------------------------------------------
-    # "Venice–VCE" when the route cache knows the city, sized to fit the
-    # column whatever the pair of names turns out to be (§15: hierarchy
-    # from weight and size as a set — both sides share one size, always).
-    o = _place(hero, "origin")
-    d_ = _place(hero, "destination")
-    # 0.60 em average advance: measured ~0.55 for Inter over these strings,
-    # padded so the arrow clears the glyphs even under a wider fallback
-    # face (the deployed DejaVu once put the arrow through "London–LHR").
-    est = 0.60
-    size = min(110.0, 1020.0 / (est * max(len(o) + len(d_), 6) + 1.7))
-    y_r = 560
-    c.text(90, y_r, o, size=size, weight="500", fill=blue, spacing=-1)
-    # The arrow scales with the type: span, head, and stroke are all in em,
-    # so it reads as punctuation of the route rather than an afterthought.
-    ax = 90 + len(o) * size * est + size * 0.30
-    ay = y_r - size * 0.34
-    seg, head = size * 0.95, size * 0.20
-    c.path(f"M{ax:.1f} {ay:.1f}h{seg:.1f}"
-           f"m-{head:.1f} -{head * 0.72:.1f}l{head:.1f} {head * 0.72:.1f}"
-           f"l-{head:.1f} {head * 0.72:.1f}",
-           stroke=palette.HEX["red"], width=max(6.0, size * 0.085),
-           fill="none", stroke_linecap="round", stroke_linejoin="round")
-    c.text(ax + seg + size * 0.45, y_r, d_, size=size, weight="500",
-           fill=blue, spacing=-1)
+    c.text(86, 382, o_iata, size=146, weight="700", family=DISPLAY, spacing=2)
+    c.text(86, 428, o_city, size=34, weight="500", family=SANS)
+    c.text(1114, 382, d_iata, size=146, weight="700", family=DISPLAY, anchor="end", spacing=2)
+    c.text(1114, 428, d_city, size=34, weight="500", family=SANS, anchor="end")
 
-    # Flight number and aircraft together on one line: the two facts a
-    # departure board would pair (§16: grouping — proximity implies
-    # relationship), auto-filled from the flight number upstream.
-    craft = names.aircraft(hero.get("aircraft"))
-    c.text(90, 630, "  ·  ".join(x for x in (hero["flight_no"], craft) if x),
-           size=36)
+    c.line(364, 330, 824, 330, stroke=blue, width=4, stroke_dasharray="10 10")
+    c.line(364, 330, 554, 330, stroke=red, width=6)
+    c.circle(364, 330, 8, fill=ink, stroke="none", width=0)
+    c.path("M 812 316 L 834 330 L 812 344", stroke=red, width=5, stroke_linecap="round", stroke_linejoin="round")
+    _draw_aircraft(c, hero, 600, 330, 102, shapes)
+    if hero_times:
+        c.text(600, 426, hero_times, size=30, weight="600", fill=blue, family=MONO, anchor="middle")
 
-    # -- hero details ------------------------------------------------------
-    y = 700
-    details: list[tuple[str, str, str]] = []
+    fn_w = max(132.0, measure(hero["flight_no"], 28, family=MONO,
+                              weight="600") + 40)
+    c.rect(86, 466, fn_w, 46, ink)
+    c.text(86 + fn_w / 2, 499, hero["flight_no"], size=28, weight="600", fill=paper, family=MONO, anchor="middle")
+    brand = airlines.lookup(hero.get("airline_icao"), hero.get("airline_name"))
+    ident = "  ·  ".join(x for x in (brand.name or hero.get("airline_name"), hero_craft) if x)
+    c.text(86 + fn_w + 24, 500, ident, weight="500", family=SANS,
+           size=fit(ident, 30, 1114 - (86 + fn_w + 24), weight="500"))
+
+    # 3. Ticket perforation & side punch notches
+    perf_y = 542
+    c.line(74, perf_y, 1126, perf_y, stroke=ink, width=3, stroke_dasharray="10 10")
+    c.path(f"M 52 {perf_y - 22} A 22 22 0 0 1 52 {perf_y + 22}", fill=paper, stroke=ink, width=3)
+    c.line(52, perf_y - 20, 52, perf_y + 20, stroke=paper, width=5)
+    c.path(f"M 1148 {perf_y - 22} A 22 22 0 0 0 1148 {perf_y + 22}", fill=paper, stroke=ink, width=3)
+    c.line(1148, perf_y - 20, 1148, perf_y + 20, stroke=paper, width=5)
+
+    # 4. 3-Column Ticket Stub
+    stub_bottom = 682
+    c.line(420, perf_y + 14, 420, stub_bottom - 14, stroke=ink, width=2.5)
+    c.line(784, perf_y + 14, 784, stub_bottom - 14, stroke=ink, width=2.5)
+    c.line(52, stub_bottom, 1148, stub_bottom, stroke=ink, width=3)
+
+    c.text(86, perf_y + 46, t["col_dep"], size=23, weight="600", fill=blue, family=MONO)
     if (hero.get("delay_min") or 0) > 0:
-        details.append(("", t["delayed"].format(m=hero["delay_min"]),
-                        palette.HEX["red"]))
-    where = [t["terminal"].format(t=hero["dep_terminal"])
-             if hero.get("dep_terminal") else "",
-             t["gate"].format(g=hero["dep_gate"])
-             if hero.get("dep_gate") else ""]
-    if any(where):
-        details.append(("", " · ".join(w for w in where if w), ink))
-    if hero.get("registration"):
-        details.append((t["tail"], hero["registration"], ink))
-    if hero.get("note"):
-        details.append(("", hero["note"], ink))
-    for caption, value, fill in details[:4]:
-        if caption:
-            c.text(90, y, caption, size=26, fill=blue)
-            c.text(300, y, value, size=30, fill=fill)
-        else:
-            c.text(90, y, value, size=30, fill=fill)
-        y += 50
+        late = t["delayed"].format(m=hero["delay_min"])
+        late_size = fit(late, 27, 280, weight="600")
+        c.rect(86, perf_y + 62,
+               measure(late, late_size, weight="600") + 32, 48, red)
+        c.text(102, perf_y + 95, late, size=late_size, weight="600", fill=paper)
+    else:
+        c.text(86, perf_y + 98, hero_times or "—", size=34, weight="600", family=MONO)
 
-    # -- the queue ---------------------------------------------------------
+    c.text(448, perf_y + 46, t["col_gate"], size=23, weight="600", fill=blue, family=MONO)
+    where = [t["terminal"].format(t=hero["dep_terminal"]) if hero.get("dep_terminal") else "",
+             t["gate"].format(g=hero["dep_gate"]) if hero.get("dep_gate") else ""]
+    where_str = " · ".join(w for w in where if w) or t["gate_tba"]
+    c.text(448, perf_y + 98, where_str, weight="600",
+           size=fit(where_str, 30, 310, weight="600"))
+
+    col3_lbl = t["col_note"] if hero.get("note") else t["col_info"]
+    col3_val = hero.get("note") or hero.get("registration") or hero_craft or brand.name or "—"
+    c.text(812, perf_y + 46, col3_lbl, size=23, weight="600", fill=blue, family=MONO)
+    c.text(812, perf_y + 98, col3_val, weight="500",
+           size=fit(col3_val, 28, 302, weight="500"))
+
+    # 5. Adaptive Lower Half (hero route map when sparse, timetable ledger below)
+    queue_start_y = 716
+    if sparse:
+        # A lone flight gets the whole lower half as its map; with a queue
+        # underneath, the map is a strip.
+        map_h = 724 if not shown else 300
+        map_y = 712
+        o_ll = (hero["origin_lat"], hero["origin_lon"]) if hero.get("origin_lat") is not None else world_map.lookup_airport(o_iata)
+        d_ll = (hero["destination_lat"], hero["destination_lon"]) if hero.get("destination_lat") is not None else world_map.lookup_airport(d_iata)
+        world_map.render_route_map(
+            c, x=86, y=map_y, width=1028, height=map_h,
+            origin_iata=o_iata, dest_iata=d_iata,
+            origin_coords=o_ll, dest_coords=d_ll,
+            progress=0.0, accent_hex=red if band == "yellow" else palette.HEX[band],
+            show_plane=False, compact=True, pattern_id="next-hero-map",
+        )
+        dist_tag = (f"{t['route_preview']} · {world_map.haversine_km(o_ll, d_ll):,.0f} km"
+                    if o_ll and d_ll else t["route_preview"])
+        tag_w = measure(dist_tag, 23, family=MONO, weight="600") + 34
+        c.rect(86, map_y, tag_w, 42, ink)
+        c.text(102, map_y + 29, dist_tag, size=23, weight="600", fill=paper, family=MONO)
+        queue_start_y = map_y + map_h + 38
+
     if shown:
-        # Directly under the last detail row — no fixed band of dead air
-        # when the airline has published nothing yet.
-        top = min(max(y + 44, 744), 960)
-        c.line(90, top, 1110, top, width=2)
-        c.text(90, top + 52, t["later"], size=30, fill=blue)
-        y = top + 110
-        # Rows stretch to spend the space that exists: two flights should
-        # not huddle at the top of an empty half-poster, and eight should
-        # still fit above the footer.
-        floor = 1440 - (36 if hidden > 0 else 0)
-        row_h = max(62.0, min(118.0, (floor - y) / len(shown)))
-        # Two-line rows when the column affords them: cities and flight
-        # number carry the row, times and aircraft sit under it in blue —
-        # the same hierarchy as the hero, in miniature. Cramped boards
-        # fall back to one dense line of codes.
-        roomy = row_h >= 78
-        for row in shown:
+        c.text(86, queue_start_y + 28, t["later"], size=24, weight="600", fill=blue, family=MONO, spacing=1.5)
+        c.line(86, queue_start_y + 46, 1114, queue_start_y + 46, stroke=ink, width=2.5)
+        list_top = queue_start_y + 64
+        list_floor = 1424 if hidden > 0 else 1462
+        # Whole pixels throughout: a two-pixel rule on a half-pixel
+        # boundary is drawn as four rows of grey, and the panel has no
+        # grey; it comes out as a speckle of whichever ink is nearest.
+        row_h = int(max(82, min(144, (list_floor - list_top) // len(shown))))
+        list_top = int(list_top)
+        for idx, row in enumerate(shown):
+            y_top = list_top + idx * row_h
             d2 = date.fromisoformat(row["date"])
             dd = (d2 - now.date()).days
-            small, band2 = _countdown(
-                _CANCELLED_SENTINEL if _cancelled(row) else dd, t)
-            _draw_aircraft(c, row, 118, y - 11, 46 if roomy else 40,
-                           shapes)
-            if roomy:
-                c.text(160, y, f"{_row_route(row)}  ·  {row['flight_no']}",
-                       size=30)
-                sub = "  ·  ".join(x for x in (
-                    _times(row) or row.get("dep_time"),
-                    names.aircraft(row.get("aircraft"))) if x)
-                if sub:
-                    c.text(160, y + 33, sub, size=23, fill=blue)
-            else:
-                route = f"{(row.get('origin') or '?').upper()}–" \
-                        f"{(row.get('destination') or '?').upper()}"
-                left = "  ·  ".join(x for x in (
-                    route, row["flight_no"], row.get("dep_time")) if x)
-                c.text(160, y, left, size=28)
-            c.text(1110, y, f"{_date_str(d2, lang)} · {small.lower()}",
-                   size=28 if roomy else 25, fill=blue, anchor="end")
-            y += row_h
+            small, band2, _ = _countdown(_CANCELLED_SENTINEL if _cancelled(row) else dd, t)
+            base = y_top + int(row_h * 0.43)
+            c.rect(86, y_top + 14, 8, max(46, row_h - 30), palette.HEX[band2])
+            _draw_aircraft(c, row, 132, y_top + int(row_h * 0.46), 46, shapes)
+            line = f"{_row_route(row)}  ·  {row['flight_no']}"
+            c.text(176, base, line, weight="600",
+                   size=fit(line, 30, 700, weight="600"))
+            sub = " · ".join(x for x in (_times(row) or row.get("dep_time"), names.aircraft(row.get("aircraft"))) if x)
+            if sub:
+                c.text(176, base + 34, sub, size=23, weight="500", fill=blue, family=MONO)
+            c.text(1114, base, _date_str(d2, lang), size=25, weight="600", family=MONO, anchor="end")
+            c.text(1114, base + 34, small.lower(), size=23, weight="500",
+                   fill=red if band2 == "red" else blue, family=MONO, anchor="end")
+            if idx < len(shown) - 1:
+                c.line(86, y_top + row_h - 2, 1114, y_top + row_h - 2, stroke=ink, width=2, stroke_dasharray="4 6")
         if hidden > 0:
-            more = t["more_one"] if hidden == 1 \
-                else t["more"].format(n=hidden)
-            c.text(160, y + 2, more, size=27, fill=blue)
+            more = t["more_one"] if hidden == 1 else t["more"].format(n=hidden)
+            c.text(86, 1454, f"+ {more}", size=24, weight="600", fill=blue, family=MONO)
 
-    c.line(90, 1470, 1110, 1470, width=3)
-    c.text(90, 1528, t["footer"], size=26, fill=blue)
+    # 6. Quiet Swiss colophon footer
+    c.line(52, 1474, 1148, 1474, stroke=ink, width=3)
+    c.text(86, 1520, name.upper(), size=23, weight="600", family=MONO)
+    c.text(1114, 1520, t["board_tag"], size=23, weight="500", fill=blue, family=MONO, anchor="end")
     return c

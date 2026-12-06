@@ -87,4 +87,7 @@ licence with its `LICENSE`, `NOTICE` and copyright headers intact and the
 changes described in `firmware/NOTICE`. The BLE provisioning tool vendors Espressif's
 `esp_prov` modules under Apache-2.0 (see `tools/provision/vendor/`).
 The sample posters above are renders of synthetic data over the repo's
-placeholder location.
+placeholder location; `tools/preview_posters.py` draws every state of both
+posters the same way. The posters are set in Barlow Condensed, Inter and
+IBM Plex Mono (all SIL Open Font License), which the Dockerfile installs
+and which are not redistributed here.
