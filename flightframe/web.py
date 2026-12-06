@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import mimetypes
+import re
 import time
 from datetime import datetime
 from functools import partial
@@ -51,7 +52,7 @@ MANIFEST = {
 }
 
 PAGE = """<!doctype html>
-<html lang="en"><head>
+<html lang="__LANG__"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -197,6 +198,8 @@ PAGE = """<!doctype html>
   }
   .panel h2 { font-size:16px; font-weight:700; margin:0; letter-spacing:-0.01em; }
   .panel .sub { font-size:13px; color:var(--muted); }
+  .panel .sub.ok { color:var(--good); font-weight:500; }
+  .panel .sub.err { color:var(--bad); font-weight:500; }
 
   /* Controls */
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:stretch; }
@@ -245,7 +248,7 @@ PAGE = """<!doctype html>
   .tracked-phase { font-size:13px; font-weight:600; color:var(--accent); }
   .tracked-phase.air { color:var(--good); }
   .tracked-phase.gap { color:var(--warn); }
-  .tracked-phase.down { color:var(--bad); }
+  .tracked-phase.down { color:var(--accent); }
   .tracked-meta {
     margin-top:6px; font-size:13px; color:var(--muted);
     font-family:var(--mono); font-variant-numeric:tabular-nums;
@@ -253,7 +256,7 @@ PAGE = """<!doctype html>
   .prog { margin-top:10px; height:4px; background:var(--line); overflow:hidden; }
   .prog i { display:block; height:100%; background:var(--good); transition:width .3s; }
   .prog i.gap { background:var(--warn); }
-  .prog i.down { background:var(--bad); }
+  .prog i.down { background:var(--accent); }
 
   /* Optional design picker (hidden automatically when only 1 design exists) */
   #picker-panel[hidden] { display:none; }
@@ -276,36 +279,36 @@ PAGE = """<!doctype html>
       <img src="/favicon.png" alt="">
       <h1>FlightFrame</h1>
     </div>
-    <div class="status-line" id="status">Loading&hellip;</div>
-    <button id="logout" type="button" title="Sign out of this browser">Sign out</button>
+    <div class="status-line" id="status" data-i18n="loading">Loading&hellip;</div>
+    <button id="logout" type="button" data-i18n="sign_out" data-i18n-title="sign_out_title" title="Sign out of this browser">Sign out</button>
   </div>
 </header>
 
 <main class="wrap">
   <div class="layout">
-    <aside class="stage" aria-label="Live frame preview">
+    <aside class="stage" aria-label="Live frame preview" data-i18n-aria="stage_aria">
       <div class="stage-head">
-        <span class="eyebrow">On the wall</span>
-        <span class="stage-state" id="stage_state">Loading&hellip;</span>
+        <span class="eyebrow" data-i18n="on_the_wall">On the wall</span>
+        <span class="stage-state" id="stage_state" data-i18n="loading">Loading&hellip;</span>
       </div>
       <div class="bezel">
         <div class="mat">
           <a class="glass missing" id="stage_link" target="_blank" rel="noopener">
-            <span id="stage_img_wrap">Waiting for first render&hellip;</span>
+            <span id="stage_img_wrap" data-i18n="waiting_render">Waiting for first render&hellip;</span>
           </a>
         </div>
       </div>
-      <div class="seg" id="stage_tabs" hidden role="tablist" aria-label="Rendered posters"></div>
+      <div class="seg" id="stage_tabs" hidden role="tablist" aria-label="Rendered posters" data-i18n-aria="tabs_aria"></div>
       <div class="stage-meta">
         <span id="stage_stamp">&mdash;</span>
-        <a id="stage_open" target="_blank" rel="noopener" hidden>Open full PNG &rarr;</a>
+        <a id="stage_open" target="_blank" rel="noopener" hidden data-i18n="open_png">Open full PNG &rarr;</a>
       </div>
     </aside>
 
     <div class="workspace">
       <section class="panel" id="picker-panel" hidden>
         <div class="panel-head">
-          <h2>Poster mode</h2>
+          <h2 data-i18n="poster_mode">Poster mode</h2>
           <span class="sub" id="picknote"></span>
         </div>
         <div id="picker"></div>
@@ -313,18 +316,18 @@ PAGE = """<!doctype html>
 
       <section class="panel" id="track-panel">
         <div class="panel-head">
-          <h2>Track a flight</h2>
-          <span class="sub">Takes over the frame until 30 min after landing</span>
+          <h2 data-i18n="track_heading">Track a flight</h2>
+          <span class="sub" data-i18n="track_sub">Takes over the frame until 30 min after landing</span>
         </div>
         <div id="tracked"></div>
         <div class="row">
           <input id="flight" placeholder="BA117" autocapitalize="characters"
                  autocomplete="off" autocorrect="off" spellcheck="false"
-                 enterkeyhint="go" aria-label="Flight number">
-          <button class="primary" id="go" type="button">Track flight</button>
-          <button class="danger" id="stop" type="button" hidden>Stop tracking</button>
+                 enterkeyhint="go" aria-label="Flight number" data-i18n-aria="flight_no">
+          <button class="primary" id="go" type="button" data-i18n="track_btn">Track flight</button>
+          <button class="danger" id="stop" type="button" hidden data-i18n="stop_btn">Stop tracking</button>
         </div>
-        <div class="note" id="note">Enter a flight number to follow it live right away, or add upcoming flights below so tracking starts automatically.</div>
+        <div class="note" id="note" data-i18n="track_hint">Enter a flight number to follow it live right away, or add upcoming flights below so tracking starts automatically.</div>
       </section>
 
       <!--SETTINGS-->
@@ -333,12 +336,263 @@ PAGE = """<!doctype html>
 </main>
 
 <footer class="colophon">
-  <span>FlightFrame &middot; 13.3&Prime; six-colour e-paper</span>
-  <span id="footer_status">Updates automatically</span>
+  <span data-i18n="colophon_hw">FlightFrame &middot; 13.3&Prime; six-colour e-paper</span>
+  <span id="footer_status" data-i18n="colophon_auto">Updates automatically</span>
 </footer>
 
 <script>
 const DESIGNS = __DESIGNS__;
+const I18N = {
+  en: {
+    loading: 'Loading…',
+    sign_out: 'Sign out',
+    sign_out_title: 'Sign out of this browser',
+    stage_aria: 'Live frame preview',
+    tabs_aria: 'Rendered posters',
+    on_the_wall: 'On the wall',
+    waiting_render: 'Waiting for first render…',
+    no_poster: 'No poster yet',
+    open_png: 'Open full PNG →',
+    poster_mode: 'Poster mode',
+    track_heading: 'Track a flight',
+    track_sub: 'Takes over the frame until 30 min after landing',
+    track_btn: 'Track flight',
+    stop_btn: 'Stop tracking',
+    track_hint: 'Enter a flight number to follow it live right away, or add upcoming flights below so tracking starts automatically.',
+    colophon_hw: 'FlightFrame · 13.3″ six-colour e-paper',
+    colophon_auto: 'Updates automatically',
+    working: 'Working…',
+    offline: 'Could not reach the server.',
+    unreachable: 'Server unreachable',
+    no_renders: 'no renders yet',
+    updated_ago: 'updated {age}',
+    showing_now: 'Showing now · {title}',
+    not_on_frame: 'Not on the frame · {title}',
+    standby: 'Standby · {title}',
+    live_suffix: ' (live)',
+    design_next: 'Flying next',
+    design_flight: 'Tracked flight',
+    design_last_flight: 'Last tracked flight',
+    poster_alt: '{title} poster preview',
+    picker_tracking: '{label} is on the frame; returns to {design} after landing.',
+    picker_idle: 'Shown until you pick another design.',
+    phase_scheduled: 'Not yet airborne',
+    phase_airborne: 'In the air',
+    phase_airborne_est: 'In the air (estimated)',
+    phase_landed: 'Landed',
+    flown_pct: '{pct}% flown',
+    min_left: '{m} min left',
+    hm_left: '{h}h {m}m left',
+    wakes_every: 'wakes every {m} min',
+    age_s: '{n}s ago',
+    age_m: '{n} min ago',
+    age_h: '{n} h ago',
+    age_d: '{n} d ago',
+    flights_heading: 'Flights',
+    flights_sub: 'Automatically tracked on departure day',
+    flights_follow: 'This frame shares its flight list with the traveller’s account.',
+    flights_empty: 'No upcoming flights scheduled. Add a flight number and date below — the route fills in automatically.',
+    col_date: 'Date',
+    col_flight: 'Flight',
+    col_route: 'Route',
+    col_aircraft: 'Aircraft',
+    col_status: 'Status',
+    st_tracking: 'In flight',
+    st_upcoming: 'Scheduled',
+    st_done: 'Completed',
+    st_missed: 'Not tracked',
+    remove: 'Remove',
+    confirm_remove: 'Confirm?',
+    past_flights: 'Past flights ({n})',
+    flight_no: 'Flight number',
+    dep_date: 'Departure date',
+    add_flight: 'Add flight',
+    opt_details: 'Optional details (time, airports, aircraft, note)',
+    dep_time: 'Departure time',
+    from_iata: 'From (IATA)',
+    to_iata: 'To (IATA)',
+    aircraft: 'Aircraft',
+    note_label: 'Note',
+    note_placeholder: 'e.g. Visiting home',
+    fl_hint: 'Route airports autofill from the flight number when left blank.',
+    fl_added: 'Flight added.',
+    fl_add_err: 'Could not add flight.',
+    settings_heading: 'Frame settings',
+    settings_sub: 'Applied on the next render and wake',
+    s_label: 'Place label',
+    s_label_tip: 'Printed in the poster footer. Use a room or city name, not a street address.',
+    s_units: 'Units',
+    s_units_tip: 'Distance, speed, and altitude formatting on the posters.',
+    u_metric: 'Metric (km / m)',
+    u_aviation: 'Aviation (nm / ft)',
+    s_refresh: 'Refresh interval (minutes)',
+    s_refresh_tip: 'How often the frame wakes for a fresh poster (3–360). Longer stretches battery.',
+    s_awake: 'Awake hours',
+    s_awake_tip: 'Outside this window the frame sleeps on its last poster.',
+    s_from_aria: 'Awake from',
+    s_until_aria: 'Awake until',
+    s_tz: 'Timezone',
+    s_tz_tip: 'IANA timezone used for awake hours and local timestamps.',
+    s_coords_sum: 'Frame location coordinates',
+    s_coords_lbl: 'Coordinates (latitude / longitude)',
+    s_coords_tip: 'Where the frame hangs. Fill with browser location or paste decimal coordinates.',
+    s_lat_ph: 'Latitude',
+    s_lon_ph: 'Longitude',
+    s_locate: 'Use my location',
+    s_save: 'Save settings',
+    s_saved: 'Saved — takes effect on the next render and wake.',
+    s_save_err: 'Could not save settings.',
+    s_check_field: 'Check the highlighted field.',
+    s_awake_err: 'Awake window must start before it ends.',
+    s_loc_unavail: 'Location is not available in this browser.',
+    s_loc_refused: 'Location refused: {msg}'
+  },
+  it: {
+    loading: 'Caricamento…',
+    sign_out: 'Esci',
+    sign_out_title: 'Disconnetti questo browser',
+    stage_aria: 'Anteprima della cornice',
+    tabs_aria: 'Poster generati',
+    on_the_wall: 'Sulla parete',
+    waiting_render: 'In attesa del primo aggiornamento…',
+    no_poster: 'Nessun poster',
+    open_png: 'Apri PNG completo →',
+    poster_mode: 'Modalità poster',
+    track_heading: 'Segui un volo',
+    track_sub: 'Rimane sulla cornice fino a 30 min dopo l’atterraggio',
+    track_btn: 'Segui volo',
+    stop_btn: 'Interrompi',
+    track_hint: 'Inserisci un numero di volo per seguirlo subito, oppure aggiungi i prossimi voli qui sotto per avviarlo in automatico.',
+    colophon_hw: 'FlightFrame · e-paper a 6 colori da 13,3″',
+    colophon_auto: 'Aggiornamento automatico',
+    working: 'Operazione in corso…',
+    offline: 'Impossibile raggiungere il server.',
+    unreachable: 'Server non raggiungibile',
+    no_renders: 'nessun aggiornamento',
+    updated_ago: 'aggiornato {age}',
+    showing_now: 'Visibile ora · {title}',
+    not_on_frame: 'Non sulla cornice · {title}',
+    standby: 'In attesa · {title}',
+    live_suffix: ' (ora)',
+    design_next: 'Prossimi voli',
+    design_flight: 'Volo seguito',
+    design_last_flight: 'Ultimo volo seguito',
+    poster_alt: 'Anteprima poster {title}',
+    picker_tracking: '{label} è sulla cornice; torna a {design} dopo l’atterraggio.',
+    picker_idle: 'Visibile finché non scegli un altro poster.',
+    phase_scheduled: 'Non ancora partito',
+    phase_airborne: 'In volo',
+    phase_airborne_est: 'In volo (stimato)',
+    phase_landed: 'Atterrato',
+    flown_pct: '{pct}% percorso',
+    min_left: '{m} min all’arrivo',
+    hm_left: '{h}h {m}m all’arrivo',
+    wakes_every: 'si aggiorna ogni {m} min',
+    age_s: '{n}s fa',
+    age_m: '{n} min fa',
+    age_h: '{n} h fa',
+    age_d: '{n} g fa',
+    flights_heading: 'Voli',
+    flights_sub: 'Seguiti automaticamente il giorno della partenza',
+    flights_follow: 'Questa cornice condivide la lista voli con l’account del viaggiatore.',
+    flights_empty: 'Nessun volo in programma. Aggiungi numero di volo e data qui sotto — la rotta si compila da sola.',
+    col_date: 'Data',
+    col_flight: 'Volo',
+    col_route: 'Rotta',
+    col_aircraft: 'Aereo',
+    col_status: 'Stato',
+    st_tracking: 'In volo',
+    st_upcoming: 'In programma',
+    st_done: 'Completato',
+    st_missed: 'Non tracciato',
+    remove: 'Rimuovi',
+    confirm_remove: 'Conferma?',
+    past_flights: 'Voli passati ({n})',
+    flight_no: 'Numero di volo',
+    dep_date: 'Data di partenza',
+    add_flight: 'Aggiungi volo',
+    opt_details: 'Dettagli facoltativi (orario, aeroporti, aereo, nota)',
+    dep_time: 'Orario partenza',
+    from_iata: 'Da (IATA)',
+    to_iata: 'A (IATA)',
+    aircraft: 'Aereo',
+    note_label: 'Nota',
+    note_placeholder: 'es. Ritorno a casa',
+    fl_hint: 'Gli aeroporti della rotta si compilano dal numero di volo se lasciati vuoti.',
+    fl_added: 'Volo aggiunto.',
+    fl_add_err: 'Impossibile aggiungere il volo.',
+    settings_heading: 'Impostazioni cornice',
+    settings_sub: 'Applicate al prossimo aggiornamento e risveglio',
+    s_label: 'Nome luogo',
+    s_label_tip: 'Stampato in fondo al poster. Usa il nome di una stanza o città, non un indirizzo.',
+    s_units: 'Unità di misura',
+    s_units_tip: 'Formato di distanza, velocità e quota sui poster.',
+    u_metric: 'Metriche (km / m)',
+    u_aviation: 'Aeronautiche (nm / ft)',
+    s_refresh: 'Intervallo aggiornamento (minuti)',
+    s_refresh_tip: 'Ogni quanto si risveglia la cornice (3–360). Valori più alti allungano la batteria.',
+    s_awake: 'Orario attivo',
+    s_awake_tip: 'Fuori da questa fascia la cornice resta ferma sull’ultimo poster.',
+    s_from_aria: 'Attiva dalle',
+    s_until_aria: 'Attiva fino alle',
+    s_tz: 'Fuso orario',
+    s_tz_tip: 'Fuso orario IANA usato per l’orario attivo e gli orari locali.',
+    s_coords_sum: 'Coordinate della cornice',
+    s_coords_lbl: 'Coordinate (latitudine / longitudine)',
+    s_coords_tip: 'Dove si trova la cornice. Usa la posizione del browser o incolla coordinate decimali.',
+    s_lat_ph: 'Latitudine',
+    s_lon_ph: 'Longitudine',
+    s_locate: 'Usa la mia posizione',
+    s_save: 'Salva impostazioni',
+    s_saved: 'Salvato — attivo dal prossimo aggiornamento e risveglio.',
+    s_save_err: 'Impossibile salvare le impostazioni.',
+    s_check_field: 'Controlla il campo evidenziato.',
+    s_awake_err: 'L’orario di inizio deve precedere quello di fine.',
+    s_loc_unavail: 'Posizione non disponibile in questo browser.',
+    s_loc_refused: 'Posizione negata: {msg}'
+  }
+};
+const MONTHS = {
+  en: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'],
+  it: ['gen','feb','mar','apr','mag','giu','lug','ago','set','ott','nov','dic']
+};
+let curLang = ('__LANG__' === 'it') ? 'it' : 'en';
+
+function T(k, vars) {
+  let s = (I18N[curLang] && I18N[curLang][k]) || I18N.en[k] || k;
+  if (vars) {
+    for (const key in vars) s = s.split('{' + key + '}').join(String(vars[key]));
+  }
+  return s;
+}
+
+function applyLang(lang) {
+  curLang = lang === 'it' ? 'it' : 'en';
+  document.documentElement.lang = curLang;
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = T(el.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    el.placeholder = T(el.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+    el.title = T(el.dataset.i18nTitle);
+  });
+  document.querySelectorAll('[data-i18n-aria]').forEach(el => {
+    el.setAttribute('aria-label', T(el.dataset.i18nAria));
+  });
+}
+
+function fmtDate(iso) {
+  const p = String(iso || '').split('-');
+  if (p.length !== 3) return iso || '';
+  const m = parseInt(p[1], 10) - 1;
+  const d = parseInt(p[2], 10);
+  const ms = MONTHS[curLang] || MONTHS.en;
+  if (!d || !ms[m]) return iso;
+  return d + ' ' + ms[m] + ' ' + p[0];
+}
+
 const statusEl = document.getElementById('status');
 const footerStatusEl = document.getElementById('footer_status');
 const noteEl = document.getElementById('note');
@@ -362,9 +616,23 @@ function esc(s) {
 }
 
 function ago(s) {
-  if (s < 60) return Math.round(s) + 's ago';
-  if (s < 3600) return Math.round(s / 60) + ' min ago';
-  return Math.round(s / 3600) + ' h ago';
+  if (s < 60) return T('age_s', {n: Math.round(s)});
+  if (s < 3600) return T('age_m', {n: Math.round(s / 60)});
+  if (s < 86400) return T('age_h', {n: Math.round(s / 3600)});
+  return T('age_d', {n: Math.round(s / 86400)});
+}
+
+function designTitle(name) {
+  if (name === 'next') return T('design_next');
+  if (name === 'flight') return T('design_flight');
+  const m = DESIGNS.find(x => x[0] === name);
+  return m ? m[1] : name;
+}
+
+function resetTargetNote(target, idleText) {
+  clearTimeout(target._timer);
+  target.classList.remove('ok', 'err');
+  if (idleText != null) target.textContent = idleText;
 }
 
 document.getElementById('logout').onclick = async () => {
@@ -374,30 +642,48 @@ document.getElementById('logout').onclick = async () => {
   } finally { location.href = '/login'; }
 };
 
-async function sendTo(path, body, target) {
-  target.className = 'note';
-  target.textContent = 'Working…';
+async function sendTo(path, body, target, idleTextFn) {
+  clearTimeout(target._timer);
+  target.classList.remove('ok', 'err');
+  target.textContent = T('working');
+  let ok = false;
   try {
     const r = await fetch(path, {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(body || {})
     });
     const d = await r.json();
+    ok = !!d.ok;
     target.textContent = d.message || '';
-    target.className = d.ok ? 'note ok' : 'note err';
+    target.classList.add(ok ? 'ok' : 'err');
     poll();
   } catch (e) {
-    target.className = 'note err';
-    target.textContent = 'Could not reach the server.';
+    target.classList.add('err');
+    target.textContent = T('offline');
+  }
+  if (idleTextFn) {
+    target._timer = setTimeout(() => resetTargetNote(target, idleTextFn()), ok ? 4500 : 8000);
   }
 }
 
 document.getElementById('go').onclick = () =>
-  sendTo('/api/track', {flight: document.getElementById('flight').value}, noteEl);
-stopBtn.onclick = () => sendTo('/api/untrack', {}, noteEl);
+  sendTo('/api/track', {flight: document.getElementById('flight').value}, noteEl, () => T('track_hint'));
+stopBtn.onclick = () => sendTo('/api/untrack', {}, noteEl, () => T('track_hint'));
 document.getElementById('flight').addEventListener('keydown', e => {
   if (e.key === 'Enter') document.getElementById('go').click();
 });
+document.getElementById('flight').addEventListener('input', () => {
+  if (noteEl.classList.contains('ok') || noteEl.classList.contains('err')) {
+    resetTargetNote(noteEl, T('track_hint'));
+  }
+});
+
+function pickerIdleText(state) {
+  if (!state) return T('picker_idle');
+  return state.tracking
+    ? T('picker_tracking', {label: state.tracking.label, design: designTitle(state.selected)})
+    : T('picker_idle');
+}
 
 function drawPicker(state) {
   const panel = document.getElementById('picker-panel');
@@ -405,16 +691,16 @@ function drawPicker(state) {
   const multi = (state.selectable || []).length > 1;
   panel.hidden = !multi;
   if (!multi) return;
-  if (p.dataset.built !== 'yes') {
-    p.innerHTML = '<button data-design="flight" disabled>Tracked flight</button>' +
-      state.selectable.map(n => {
-        const d = DESIGNS.find(x => x[0] === n);
-        return '<button type="button" data-design="' + esc(n) + '">' + esc(d ? d[1] : n) + '</button>';
-      }).join('');
-    p.dataset.built = 'yes';
+  if (p.dataset.built !== curLang) {
+    p.innerHTML = '<button data-design="flight" disabled>' + esc(designTitle('flight')) + '</button>' +
+      state.selectable.map(n =>
+        '<button type="button" data-design="' + esc(n) + '">' + esc(designTitle(n)) + '</button>'
+      ).join('');
+    p.dataset.built = curLang;
     p.querySelectorAll('button:not([disabled])').forEach(b =>
       b.onclick = () => sendTo('/api/design', {design: b.dataset.design},
-                               document.getElementById('picknote')));
+                               document.getElementById('picknote'),
+                               () => pickerIdleText(lastState)));
   }
   const flightBtn = p.querySelector('[data-design="flight"]');
   flightBtn.hidden = !state.tracking;
@@ -423,10 +709,17 @@ function drawPicker(state) {
     const isNext = !!state.tracking && b.dataset.design === state.selected;
     b.className = isShowing ? 'on' : (isNext ? 'next' : '');
   });
-  const sel = DESIGNS.find(x => x[0] === state.selected);
-  document.getElementById('picknote').textContent = state.tracking
-    ? state.tracking.label + ' is on the frame; returns to ' + (sel ? sel[1] : state.selected) + ' after landing.'
-    : 'Shown until you pick another design.';
+  const picknote = document.getElementById('picknote');
+  if (!picknote.classList.contains('ok') && !picknote.classList.contains('err')) {
+    picknote.textContent = pickerIdleText(state);
+  }
+}
+
+function phaseText(t) {
+  if (t.status === 'scheduled') return T('phase_scheduled');
+  if (t.status === 'airborne') return t.estimated ? T('phase_airborne_est') : T('phase_airborne');
+  if (t.status === 'landed') return T('phase_landed');
+  return t.status_text || t.status || '';
 }
 
 function renderTracked(t) {
@@ -435,20 +728,20 @@ function renderTracked(t) {
   const cls = t.status === 'airborne' ? (t.estimated ? 'gap' : 'air')
             : t.status === 'landed' ? 'down' : '';
   const bits = [];
-  if (t.progress != null) bits.push(Math.round(t.progress * 100) + '% flown');
+  if (t.progress != null) bits.push(T('flown_pct', {pct: Math.round(t.progress * 100)}));
   if (t.eta_minutes != null && t.status !== 'landed') {
     const m = Math.round(t.eta_minutes);   // round first: 179.6 is 3h 00m, not 2h 60m
-    bits.push(m < 60 ? m + ' min left'
-      : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm left');
+    bits.push(m < 60 ? T('min_left', {m})
+      : T('hm_left', {h: Math.floor(m / 60), m: String(m % 60).padStart(2, '0')}));
   }
-  if (t.panel_interval_s) bits.push('wakes every ' + Math.round(t.panel_interval_s / 60) + ' min');
+  if (t.panel_interval_s) bits.push(T('wakes_every', {m: Math.round(t.panel_interval_s / 60)}));
   const route = String(t.route || '').replace(' to ', ' → ');
   const pct = t.status === 'landed' ? 100 : Math.max(2, Math.min(100, Math.round((t.progress || 0) * 100)));
   trackedEl.innerHTML =
     '<div class="tracked-box">' +
       '<div class="tracked-top">' +
         '<div class="tracked-id"><b>' + esc(t.label) + '</b><span class="tracked-route">' + esc(route) + '</span></div>' +
-        '<span class="tracked-phase ' + cls + '">' + esc(t.status_text) + '</span>' +
+        '<span class="tracked-phase ' + cls + '">' + esc(phaseText(t)) + '</span>' +
       '</div>' +
       (bits.length ? '<div class="tracked-meta">' + esc(bits.join(' · ')) + '</div>' : '') +
       (t.status !== 'scheduled' ? '<div class="prog"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' : '') +
@@ -458,9 +751,9 @@ function renderTracked(t) {
 function drawStage(state) {
   const existing = (state.designs || []).filter(d => d.exists);
   if (!existing.length) {
-    stageState.textContent = 'No poster yet';
+    stageState.textContent = T('no_poster');
     stageLink.className = 'glass missing';
-    stageWrap.textContent = 'Waiting for the first render…';
+    stageWrap.textContent = T('waiting_render');
     stageStamp.textContent = '—';
     stageTabs.hidden = true;
     stageLink.removeAttribute('href');
@@ -476,24 +769,20 @@ function drawStage(state) {
     activePreview = existing.some(d => d.name === state.showing) ? state.showing : existing[0].name;
   }
   const cur = existing.find(d => d.name === activePreview) || existing[0];
-  const meta = DESIGNS.find(x => x[0] === cur.name);
   // The tracked-flight poster stays on disk after its flight is over: with
   // nothing tracked it is the last flight, not something waiting its turn.
-  const titleOf = d => {
-    const m = DESIGNS.find(x => x[0] === d.name);
-    return d.on_demand && !state.tracking ? 'Last tracked flight' : (m ? m[1] : d.name);
-  };
+  const titleOf = d => d.on_demand && !state.tracking ? T('design_last_flight') : designTitle(d.name);
   const title = titleOf(cur);
-  stageState.textContent = cur.name === state.showing ? 'Showing now · ' + title
-    : (cur.on_demand && !state.tracking ? 'Not on the frame · ' + title : 'Standby · ' + title);
+  stageState.textContent = cur.name === state.showing ? T('showing_now', {title})
+    : (cur.on_demand && !state.tracking ? T('not_on_frame', {title}) : T('standby', {title}));
   const href = '/img/' + encodeURIComponent(cur.name) + '.png?v=' + cur.mtime;
   stageLink.href = href;
   stageOpen.href = href;
   stageOpen.hidden = false;
-  if (seen._stageKey !== cur.name + ':' + cur.mtime) {
-    seen._stageKey = cur.name + ':' + cur.mtime;
+  if (seen._stageKey !== cur.name + ':' + cur.mtime + ':' + curLang) {
+    seen._stageKey = cur.name + ':' + cur.mtime + ':' + curLang;
     stageLink.className = 'glass';
-    stageWrap.innerHTML = '<img alt="' + esc(title) + ' poster preview" src="' + href + '">';
+    stageWrap.innerHTML = '<img alt="' + esc(T('poster_alt', {title})) + '" src="' + href + '">';
   }
   stageStamp.textContent = cur.clock + ' · ' + ago(cur.age) + ' · ' + cur.kb + ' kB';
 
@@ -501,11 +790,11 @@ function drawStage(state) {
   // Rebuilt only when something changed: redrawing every poll would take
   // keyboard focus off the tab the reader is on.
   const tabsKey = existing.map(d => d.name).join(',') + '|' + cur.name + '|' +
-                  state.showing + '|' + !!state.tracking;
+                  state.showing + '|' + !!state.tracking + '|' + curLang;
   if (existing.length >= 2 && seen._tabsKey !== tabsKey) {
     seen._tabsKey = tabsKey;
     stageTabs.innerHTML = existing.map(d => {
-      const label = titleOf(d) + (d.name === state.showing ? ' (live)' : '');
+      const label = titleOf(d) + (d.name === state.showing ? T('live_suffix') : '');
       const on = d.name === cur.name;
       return '<button type="button" role="tab" aria-selected="' + on + '" class="' + (on ? 'on' : '') + '" data-p="' + esc(d.name) + '">' + esc(label) + '</button>';
     }).join('');
@@ -515,11 +804,30 @@ function drawStage(state) {
   }
 }
 
+// The renderer rewrites a poster only when its pixels change, so an old
+// file is a fault only where the picture is bound to change: a flight in
+// the air (its clock moves), and a board with a flight on it (its countdown
+// turns over every midnight). A flight waiting at the gate, one that has
+// landed, and an empty board can sit unchanged for hours and be healthy.
+function freshnessClass(age, state) {
+  if (age === Infinity) return '';
+  const t = state.tracking;
+  if (t) {
+    if (t.status !== 'airborne') return '';
+    const base = Math.max(t.panel_interval_s || 900, 900);
+    return age < base * 2 ? '' : (age < base * 4 ? 'stale' : 'cold');
+  }
+  const counting = typeof lastFlightsPayload !== 'undefined' && lastFlightsPayload &&
+    (lastFlightsPayload.flights || []).some(f => f.status === 'upcoming' || f.status === 'tracking');
+  if (!counting) return '';
+  return age < 26 * 3600 ? '' : (age < 48 * 3600 ? 'stale' : 'cold');
+}
+
 async function poll() {
   let state;
   try { state = await (await fetch('/api/state', {cache:'no-store'})).json(); }
   catch (e) {
-    statusEl.innerHTML = '<span class="cold">Server unreachable</span>';
+    statusEl.innerHTML = '<span class="cold">' + esc(T('unreachable')) + '</span>';
     return;
   }
   lastState = state;
@@ -527,19 +835,86 @@ async function poll() {
   drawPicker(state);
   drawStage(state);
 
-  let newest = Infinity;
-  for (const d of state.designs) {
-    if (d.exists && !d.on_demand) newest = Math.min(newest, d.age);
+  const activeDesign = (state.designs || []).find(d => d.name === state.showing && d.exists);
+  let newest = activeDesign ? activeDesign.age : Infinity;
+  if (newest === Infinity) {
+    for (const d of (state.designs || [])) {
+      if (d.exists) newest = Math.min(newest, d.age);
+    }
   }
-  const cls = newest < 150 ? '' : (newest < 900 ? 'stale' : 'cold');
-  const stamp = newest === Infinity ? 'no renders yet' : 'updated ' + ago(newest);
+  const cls = freshnessClass(newest, state);
+  const stamp = newest === Infinity ? T('no_renders') : T('updated_ago', {age: ago(newest)});
   statusEl.innerHTML = esc(state.label) + ' · <span class="' + cls + '">' + esc(stamp) + '</span>';
   footerStatusEl.textContent = state.label + ' · ' + stamp;
 }
 
+applyLang(curLang);
 poll();
 setInterval(poll, 5000);
 </script></body></html>"""
+
+# What the server answers to a dashboard action, for a tenant whose language
+# is Italian. The English is the source: the functions that produce it are
+# left alone, and a sentence that is not listed here goes out as it is.
+_IT = {
+    "Nothing was being tracked.": "Nessun volo era seguito.",
+    "Tracking stopped.": "Il volo non è più seguito.",
+    "Enter a flight number, for example BA117.":
+        "Inserisci un numero di volo, per esempio BA117.",
+    "Live tracking needs a FlightAware API key.":
+        "Per seguire un volo dal vivo serve una chiave API FlightAware.",
+    "FlightAware could not be reached (or this month's budget is spent). "
+    "Try again shortly.":
+        "FlightAware non è raggiungibile (o il budget di questo mese è "
+        "esaurito). Riprova tra poco.",
+    "flight number as printed on the ticket, e.g. BA117":
+        "Numero di volo come stampato sul biglietto, es. BA117",
+    "date must be YYYY-MM-DD": "La data deve essere nel formato AAAA-MM-GG",
+    "that date is in the past": "Questa data è già passata",
+    "departure time must be HH:MM": "L’orario di partenza deve essere HH:MM",
+    "lat is not a number": "La latitudine non è un numero",
+    "lon is not a number": "La longitudine non è un numero",
+    "latitude must be between -90 and 90":
+        "La latitudine deve essere tra -90 e 90",
+    "longitude must be between -180 and 180":
+        "La longitudine deve essere tra -180 e 180",
+    "refresh must be 3–360 minutes":
+        "L’intervallo deve essere tra 3 e 360 minuti",
+    "label must be 1–40 characters":
+        "Il nome del luogo deve avere da 1 a 40 caratteri",
+    "awake from must be HH:MM": "L’orario di inizio deve essere HH:MM",
+    "awake until must be HH:MM": "L’orario di fine deve essere HH:MM",
+    "set both awake times together": "Imposta insieme i due orari",
+    "awake window must start before it ends":
+        "L’orario di inizio deve precedere quello di fine",
+    "units must be metric or aviation":
+        "Le unità devono essere metriche o aeronautiche",
+    "malformed settings payload": "Impostazioni non valide",
+}
+_IT_PATTERNS = (
+    (re.compile(r"Tracking (.+): (\S+) to (\S+)\."),
+     r"Ora segui \1: \2 → \3."),
+    (re.compile(r"(.+) is on the traveller's flight list; it leaves the "
+                r"frame by itself half an hour after landing\."),
+     r"\1 è nella lista voli del viaggiatore; lascia la cornice da solo "
+     r"mezz’ora dopo l’atterraggio."),
+    (re.compile(r"unknown timezone (.+) — use an IANA name like "
+                r"Europe/London"),
+     r"Fuso orario \1 sconosciuto — usa un nome IANA come Europe/Rome"),
+)
+
+
+def in_language(message: str, lang: str | None) -> str:
+    """A reply to a dashboard action, in the tenant's language."""
+    if lang != "it" or not message:
+        return message
+    if message in _IT:
+        return _IT[message]
+    for pattern, template in _IT_PATTERNS:
+        if pattern.fullmatch(message):
+            return pattern.sub(template, message)
+    return message
+
 
 STATUS_TEXT = {
     tracking.SCHEDULED: "not yet airborne",
@@ -711,6 +1086,14 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, payload: dict, status: int = 200) -> None:
         self._send(json.dumps(payload).encode("utf-8"), "application/json", status)
 
+    def _reply(self, user, payload: dict) -> None:
+        """Answer a dashboard action. The page is in the tenant's language,
+        so what the server says back to it is too."""
+        if payload.get("message"):
+            payload = {**payload, "message": in_language(
+                payload["message"], user["tenant"].get("lang"))}
+        self._json(payload)
+
     # -- GET --------------------------------------------------------------
 
     def do_GET(self) -> None:
@@ -761,7 +1144,9 @@ class Handler(BaseHTTPRequestHandler):
             self._deny()
             return
         if path in ("/", "/index.html"):
+            lang = "it" if user["tenant"].get("lang") == "it" else "en"
             page = PAGE.replace("__DESIGNS__", json.dumps(DESIGNS))
+            page = page.replace("__LANG__", lang)
             page = page.replace("<!--SETTINGS-->", pages.SETTINGS_SNIPPET)
             self._send(page.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/state":
@@ -974,16 +1359,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/track":
             flight, message = self._engine().start_manual(
                 user["tenant"]["id"], str(body.get("flight", "")))
-            self._json({"ok": flight is not None, "message": message})
+            self._reply(user, {"ok": flight is not None, "message": message})
         elif path == "/api/design":
             ok, message = selection.set(str(body.get("design", "")))
-            self._json({"ok": ok, "message": message})
+            self._reply(user, {"ok": ok, "message": message})
         elif path == "/api/untrack":
-            self._json(self._untrack(user))
+            self._reply(user, self._untrack(user))
         elif path == "/api/settings":
-            self._json(self._save_settings(user, body))
+            self._reply(user, self._save_settings(user, body))
         elif path == "/api/flights":
-            self._json(self._save_flight(user, body))
+            self._reply(user, self._save_flight(user, body))
         elif path == "/api/flights/delete":
             try:
                 fid = int(body.get("id") or 0)

@@ -77,6 +77,30 @@ class Dashboard(unittest.TestCase):
         for raw in ("${f.", "${t.", "' + t.label + '", '" + f.flight_no + "'):
             self.assertNotIn(raw, page)
 
+    def test_both_languages_have_every_string(self):
+        script = web.PAGE[web.PAGE.index("const I18N = {"):
+                          web.PAGE.index("const MONTHS")]
+        en_block, it_block = script.split("\n  it: {")
+        keys = lambda block: set(re.findall(r"^    (\w+):", block, re.M))
+        en, it = keys(en_block), keys(it_block)
+        self.assertGreater(len(en), 80)
+        self.assertEqual(en ^ it, set())
+        # Everything the markup and the scripts ask for is in the table.
+        page = _dashboard()
+        asked = set(re.findall(
+            r'data-i18n(?:-placeholder|-title|-aria)?="(\w+)"', page))
+        asked |= set(re.findall(r"""\bT\(\s*['"](\w+)['"]""", page))
+        self.assertGreater(len(asked), 60)
+        self.assertEqual(asked - en, set())
+
+    def test_an_old_file_is_not_called_stale_when_nothing_should_change(self):
+        # The renderer skips the write when the picture is the same, so only
+        # a flight in the air and a board with a countdown must keep moving.
+        rule = web.PAGE[web.PAGE.index("function freshnessClass"):
+                        web.PAGE.index("async function poll")]
+        self.assertIn("if (t.status !== 'airborne') return '';", rule)
+        self.assertIn("if (!counting) return '';", rule)
+
     def test_time_to_go_never_reads_sixty_minutes(self):
         # 179.6 minutes was "2h 60m left": the hours were floored and the
         # minutes rounded separately.
@@ -91,6 +115,8 @@ class Served(unittest.TestCase):
     def setUpClass(cls):
         test_tenancy.Tenancy.setUpClass()
         cls.port = test_tenancy.Tenancy.port
+        # The second household reads Italian.
+        test_tenancy.Tenancy.reg.tenant_update("t2", {"lang": "it"})
 
     @classmethod
     def tearDownClass(cls):
@@ -103,16 +129,49 @@ class Served(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=10) as r:
             return r.read().decode("utf-8")
 
+    def _cookie(self, email, password):
+        _, _, headers = test_tenancy._call(
+            self.port, "/login", "POST", {"email": email, "password": password})
+        return headers.get("Set-Cookie", "").split(";")[0]
+
     def test_the_dashboard_arrives_whole(self):
-        _, _, headers = test_tenancy._call(self.port, "/login", "POST",
-            {"email": "a@example.com", "password": "pw-a"})
-        cookie = headers.get("Set-Cookie", "").split(";")[0]
-        page = self._get("/", cookie)
+        page = self._get("/", self._cookie("a@example.com", "pw-a"))
         self.assertNotIn("<!--SETTINGS-->", page)
         self.assertNotIn("__DESIGNS__", page)
+        self.assertNotIn("__LANG__", page)
+        self.assertIn('<html lang="en">', page)
         self.assertIn('id="settings"', page)
         self.assertLess(page.index('id="flights"'), page.index("</main>"))
         self.assertIn('["next", "Flying next"', page)
+
+    def test_an_italian_household_gets_an_italian_page(self):
+        page = self._get("/", self._cookie("b@example.com", "pw-b"))
+        self.assertIn('<html lang="it">', page)
+        self.assertIn("let curLang = ('it' === 'it') ? 'it' : 'en';", page)
+
+    def test_the_server_answers_in_the_household_s_language(self):
+        bad = {"refresh_minutes": 1}
+        for email, pw, refresh, nothing in (
+                ("a@example.com", "pw-a", "refresh must be 3–360 minutes",
+                 "Nothing was being tracked."),
+                ("b@example.com", "pw-b",
+                 "L’intervallo deve essere tra 3 e 360 minuti",
+                 "Nessun volo era seguito.")):
+            cookie = self._cookie(email, pw)
+            _, body, _ = test_tenancy._call(self.port, "/api/settings", "POST",
+                                            bad, cookie=cookie)
+            self.assertEqual((body["ok"], body["message"]), (False, refresh))
+            _, body, _ = test_tenancy._call(self.port, "/api/untrack", "POST",
+                                            {}, cookie=cookie)
+            self.assertEqual((body["ok"], body["message"]), (True, nothing))
+
+    def test_a_reply_nobody_translated_goes_out_as_it_is(self):
+        self.assertEqual(web.in_language("BA117: no flight found.", "it"),
+                         "BA117: no flight found.")
+        self.assertEqual(web.in_language("Tracking BA117: LHR to JFK.", "it"),
+                         "Ora segui BA117: LHR → JFK.")
+        self.assertEqual(web.in_language("Tracking stopped.", "en"),
+                         "Tracking stopped.")
 
     def test_the_sign_in_page_says_what_the_frame_is_for(self):
         page = self._get("/login")
