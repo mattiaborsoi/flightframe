@@ -74,11 +74,11 @@ canvas.render(
 
 d = viewer.date()
 rows = [
-    dict(id=1, flight_no="BA758", date=str(d + timedelta(days=13)), dep_time="07:25", arr_time="10:05",
-         origin="LHR", destination="BSL", origin_city="London", destination_city="Basel",
+    dict(id=1, flight_no="BA432", date=str(d + timedelta(days=13)), dep_time="07:25", arr_time="09:45",
+         origin="LHR", destination="AMS", origin_city="London", destination_city="Amsterdam",
          aircraft="Airbus A320", airline_icao="BAW", airline_name="British Airways"),
-    dict(id=2, flight_no="BA753", date=str(d + timedelta(days=17)), dep_time="18:55", arr_time="19:40",
-         origin="BSL", destination="LHR", origin_city="Basel", destination_city="London",
+    dict(id=2, flight_no="BA433", date=str(d + timedelta(days=17)), dep_time="18:55", arr_time="19:15",
+         origin="AMS", destination="LHR", origin_city="Amsterdam", destination_city="London",
          aircraft="Airbus A319", airline_icao="BAW", airline_name="British Airways"),
     dict(id=3, flight_no="SK987", date=str(d + timedelta(days=40)), dep_time="23:20", arr_time="19:00",
          arr_day_offset=1, origin="CPH", destination="ICN", origin_city="Copenhagen",
@@ -175,7 +175,7 @@ def stress():
                 arr_time="14:55", origin="HND", destination="LAX", origin_city="Tokyo",
                 destination_city="Los Angeles", aircraft="Boeing 777-300ER",
                 airline_icao="ANA", airline_name="All Nippon Airways", note="Seat 34K, window")]
-    canvas.render(next_design.render(one, name="Alessandra Maria", lang="it",
+    canvas.render(next_design.render(one, name="Maria Giovanna", lang="it",
                                      now=viewer.replace(tzinfo=None), shapes=lib),
                   out, "stress-next-single-it")
 
