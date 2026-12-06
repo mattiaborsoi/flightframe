@@ -364,7 +364,8 @@ def _render_next(registry, tenant, settings) -> None:
     owner = registry.tenant(followed) if followed else tenant
     lib = shapes_mod.Library(settings.cache_dir, settings.user_agent)
     c = next_design.render(flights, name=(owner or tenant)["name"],
-                           lang=tenant.get("lang") or "en", shapes=lib)
+                           lang=tenant.get("lang") or "en", shapes=lib,
+                           units=settings.units)
     canvas_mod.render(c, settings.out_dir, "next")
 
 

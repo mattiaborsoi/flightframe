@@ -123,6 +123,7 @@ AIRPORT_COORDS: dict[str, tuple[float, float]] = {
 }
 
 _LAND_FILE = Path(__file__).with_name("land.json")
+_SPECK_PX = 24.0     # coastline shorter than this on the glass: not drawn
 _LAND: list[tuple[tuple[float, float, float, float], list[list[float]]]] | None = None
 
 
@@ -218,6 +219,29 @@ def _unwrap(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
     return out
 
 
+def route_progress(
+    a: tuple[float, float],
+    b: tuple[float, float],
+    live_pos: tuple[float, float],
+    steps: int = 100,
+) -> float:
+    """Project live_pos onto the unwrapped great-circle arc -> [0.0, 1.0].
+
+    Single source of truth shared by the map's flown arc, map % badge, and
+    lower progress bar whenever a fresh live position is present.
+    """
+    arc = _unwrap(great_circle_points(a, b, steps))
+    mid_lon = arc[len(arc) // 2][1]
+    u_lon = live_pos[1] + 360.0 * round((mid_lon - live_pos[1]) / 360.0)
+    cos_lat = max(0.35, math.cos(live_pos[0] * DEG))
+    best = min(
+        range(len(arc)),
+        key=lambda i: (arc[i][0] - live_pos[0]) ** 2
+        + ((arc[i][1] - u_lon) * cos_lat) ** 2,
+    )
+    return best / float(steps)
+
+
 def _grid_step(span: float) -> int:
     if span <= 12:
         return 5
@@ -258,17 +282,48 @@ def render_route_map(
     mono = canvas_mod.MONO
 
     if not o or not d:
-        # Clean geometric fallback if coordinates are unavailable
-        c.rect(x, y, width, height, paper, stroke=ink, stroke_width="3")
-        x0, x1 = x + 95, x + width - 95
-        base_y, peak_y = y + height * 0.68, y + height * 0.24
-        cx = (x0 + x1) / 2
-        c.path(f"M {x0:.1f} {base_y:.1f} Q {cx:.1f} {peak_y:.1f} {x1:.1f} {base_y:.1f}",
-               stroke=blue, width=4, stroke_dasharray="10 10")
-        c.circle(x0, base_y, 9, fill=ink, stroke="none", width=0)
-        c.circle(x1, base_y, 9, fill=paper, stroke=ink, width=4)
-        c.text(x0, base_y + 42, origin_iata, size=26, weight="600", family=mono, anchor="middle")
-        c.text(x1, base_y + 42, dest_iata, size=26, weight="600", family=mono, anchor="middle")
+        # Swiss technical range diagram when airport coordinates are unknown
+        ix, iy, iw, ih = round(x), round(y), round(width), round(height)
+        c.rect(ix, iy, iw, ih, paper, stroke=ink, stroke_width="4")
+        for f in (0.25, 0.5, 0.75):
+            gx = round(ix + iw * f)
+            gy = round(iy + ih * f)
+            c.line(gx, iy, gx, iy + ih, stroke=blue, width=2, stroke_dasharray="2 10")
+            c.line(ix, gy, ix + iw, gy, stroke=blue, width=2, stroke_dasharray="2 10")
+        x0, x1 = round(ix + 110), round(ix + iw - 110)
+        base_y = round(iy + ih * 0.68)
+        peak_y = round(iy + ih * 0.24)
+        cx = (x0 + x1) / 2.0
+        frac = max(0.0, min(1.0, progress or 0.0))
+        # Calibrated quarter-tick range baseline
+        c.line(x0, base_y, x1, base_y, stroke=blue, width=2)
+        for q in (0.25, 0.5, 0.75):
+            qx = round(x0 + (x1 - x0) * q)
+            c.line(qx, base_y - 8, qx, base_y + 8, stroke=blue, width=2)
+        # Planned quadratic arc + solid flown segment
+        samples_xy = [
+            (
+                (1 - u) ** 2 * x0 + 2 * (1 - u) * u * cx + u ** 2 * x1,
+                (1 - u) ** 2 * base_y + 2 * (1 - u) * u * peak_y + u ** 2 * base_y,
+            )
+            for u in (i / 48.0 for i in range(49))
+        ]
+        c.polyline(samples_xy, stroke=blue, width=4)
+        split_i = round(frac * 48)
+        if frac > 0.01 and split_i >= 1:
+            c.polyline(samples_xy[: split_i + 1], stroke=paper, width=10)
+            c.polyline(samples_xy[: split_i + 1], stroke=accent_hex, width=6.0)
+        c.circle(x0, base_y, 10, fill=ink, stroke=paper, width=2)
+        c.circle(x1, base_y, 10, fill=accent_hex if frac >= 0.99 else paper, stroke=ink, width=4)
+        if show_plane and aircraft_shape:
+            px, py = samples_xy[split_i]
+            p_a = samples_xy[max(0, split_i - 1)]
+            p_b = samples_xy[min(48, split_i + 1)]
+            rot = math.degrees(math.atan2(p_b[1] - p_a[1], p_b[0] - p_a[0])) + 90.0
+            c.add(aircraft_shape.group(px, py, 64 if compact else 84,
+                                       fill=aircraft_body_hex, stroke=ink, stroke_width=2, rotate=rot))
+        c.text(x0, base_y + 44, origin_iata, size=26, weight="700", family=mono, anchor="middle")
+        c.text(x1, base_y + 44, dest_iata, size=26, weight="700", family=mono, anchor="middle")
         return
 
     # Longitudes are kept continuous along the route (Tokyo to Los Angeles
@@ -326,9 +381,10 @@ def render_route_map(
     lon_step, lat_step = _grid_step(max_lon - min_lon), _grid_step(max_lat - min_lat)
     lon_v = math.ceil(min_lon / lon_step) * lon_step
     while lon_v <= max_lon:
-        gx, _ = proj(c_lat, lon_v)
+        gx = round(proj(c_lat, lon_v)[0])
         if x + 36 < gx < x + width - 36:
-            c.line(gx, y, gx, y + height, stroke=blue, width=2, stroke_dasharray="3 9")
+            c.line(gx, round(y), gx, round(y + height), stroke=blue, width=2,
+                   stroke_dasharray="2 10")
             if not compact:
                 real = (lon_v + 180.0) % 360.0 - 180.0
                 lbl = (f"{abs(real):.0f}°{'E' if real > 0 else 'W'}"
@@ -339,9 +395,10 @@ def render_route_map(
 
     lat_v = math.ceil(min_lat / lat_step) * lat_step
     while lat_v <= max_lat:
-        _, gy = proj(lat_v, c_lon)
+        gy = round(proj(lat_v, c_lon)[1])
         if y + 28 < gy < y + height - 28:
-            c.line(x, gy, x + width, gy, stroke=blue, width=2, stroke_dasharray="3 9")
+            c.line(round(x), gy, round(x + width), gy, stroke=blue, width=2,
+                   stroke_dasharray="2 10")
             if not compact:
                 lbl = f"{abs(lat_v)}°{'N' if lat_v > 0 else 'S'}" if lat_v else "0°"
                 if gy < y + height - 60:     # the bottom row is longitudes'
@@ -356,9 +413,14 @@ def render_route_map(
             if east + turn < min_lon or west + turn > max_lon:
                 continue
             fill, coast = [], []
-            for ring in rings:
-                pts = ["{:.1f} {:.1f}".format(*proj(ring[i + 1], ring[i] + turn))
-                       for i in range(0, len(ring), 2)]
+            for ring_no, ring in enumerate(rings):
+                xy = [proj(ring[i + 1], ring[i] + turn)
+                      for i in range(0, len(ring), 2)]
+                if not ring_no and sum(
+                        math.hypot(b[0] - a[0], b[1] - a[1])
+                        for a, b in zip(xy, xy[1:] + xy[:1])) < _SPECK_PX:
+                    break       # an island this small is a blot, not a shape
+                pts = [f"{px:.1f} {py:.1f}" for px, py in xy]
                 fill.append("M" + "L".join(pts) + "Z")
                 # The data cuts Chukotka and Fiji along the 180th meridian.
                 # That cut is not a coast: fill across it, do not outline it.
@@ -372,17 +434,19 @@ def render_route_map(
                         continue
                     coast.append(("L" if pen_down else "M") + pts[b])
                     pen_down = True
+            if not fill:
+                continue
             c.add(f'<path d="{"".join(fill)}" fill="{paper}" '
                   f'fill-rule="evenodd"/>')
             c.add(f'<path d="{"".join(coast)}" fill="none" stroke="{ink}" '
-                  f'stroke-width="2.4" stroke-linejoin="round" '
+                  f'stroke-width="2" stroke-linejoin="round" '
                   f'stroke-linecap="round"/>')
     for lx, ly, lbl in labels:
-        c.halo_text(lx, ly, lbl, size=23, family=mono, weight="500", halo_width=5)
+        c.halo_text(lx, ly, lbl, size=23, family=mono, weight="400", halo_width=6)
 
     # Route arc
     proj_arc = [proj(lat, lon) for lat, lon in arc]
-    c.polyline(proj_arc, stroke=blue, width=3.6)
+    c.polyline(proj_arc, stroke=blue, width=4)
     frac = max(0.0, min(1.0, progress or 0.0))
     split_idx = round(frac * (len(proj_arc) - 1))
     plane_xy = None
@@ -396,13 +460,13 @@ def render_route_map(
                         + (proj_arc[i][1] - plane_xy[1]) ** 2)
     if frac > 0.01 and split_idx >= 1:
         flown = proj_arc[: split_idx + 1]
-        c.polyline(flown, stroke=paper, width=11.0)
+        c.polyline(flown, stroke=paper, width=10)
         c.polyline(flown, stroke=accent_hex, width=6.0)
 
     ox, oy = proj(*o)
     dx, dy = proj(*d)
-    c.circle(ox, oy, 10, fill=ink, stroke=paper, width=3)
-    c.circle(dx, dy, 10, fill=accent_hex if frac >= 0.99 else paper, stroke=ink, width=3.5)
+    c.circle(ox, oy, 10, fill=ink, stroke=paper, width=2)
+    c.circle(dx, dy, 10, fill=accent_hex if frac >= 0.99 else paper, stroke=ink, width=4)
 
     # Aircraft at live position or interpolated arc point
     if show_plane and aircraft_shape:
@@ -415,7 +479,7 @@ def render_route_map(
             p_b = proj_arc[min(len(proj_arc) - 1, split_idx + 1)]
             rot = math.degrees(math.atan2(p_b[1] - p_a[1], p_b[0] - p_a[0])) + 90.0
         c.add(aircraft_shape.group(px, py, 64 if compact else 88,
-                                   fill=aircraft_body_hex, stroke=ink, stroke_width=2.6, rotate=rot))
+                                   fill=aircraft_body_hex, stroke=ink, stroke_width=2, rotate=rot))
 
     # Haloed airport IATA tags
     o_left = ox <= dx
@@ -425,8 +489,9 @@ def render_route_map(
     d_tx = max(x + 18, dx + 16) if d_anchor == "start" else min(x + width - 18, dx - 16)
     o_ty = oy + 38 if oy < y + 54 else oy - 18
     d_ty = dy + 38 if dy < y + 54 else dy - 18
-    c.halo_text(o_tx, o_ty, origin_iata, size=24 if compact else 28, weight="600", family=mono, anchor=o_anchor, halo_width=7)
-    c.halo_text(d_tx, d_ty, dest_iata, size=24 if compact else 28, weight="600", family=mono, anchor=d_anchor, halo_width=7)
+    c.halo_text(o_tx, o_ty, origin_iata, size=24 if compact else 28, weight="700", family=mono, anchor=o_anchor, halo_width=6)
+    c.halo_text(d_tx, d_ty, dest_iata, size=24 if compact else 28, weight="700", family=mono, anchor=d_anchor, halo_width=6)
 
     c.add("</g>")
-    c.rect(x, y, width, height, "none", stroke=ink, stroke_width="3")
+    c.rect(round(x), round(y), round(width), round(height), "none",
+           stroke=ink, stroke_width="4")

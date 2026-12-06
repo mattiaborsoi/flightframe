@@ -17,7 +17,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flightframe import canvas, shapes, units
-from flightframe.render import flight as flight_design, next as next_design
+from flightframe.render import (charge as charge_design,
+                                flight as flight_design, next as next_design)
 from flightframe.tracking import AIRBORNE, LANDED, SCHEDULED, Session
 
 out = Path(sys.argv[1])
@@ -90,6 +91,9 @@ for lang in ("en", "it"):
         out, f"next-{lang}",
     )
 canvas.render(next_design.render([], name="Sam", lang="en", shapes=lib), out, "next-empty-en")
+for lang in ("en", "it"):
+    canvas.render(charge_design.render(label="Sample frame", lang=lang),
+                  out, f"charge-{lang}")
 print(sorted(p.name for p in out.glob("*.png")))
 
 
@@ -121,7 +125,7 @@ def stress():
     s.position = {"lat": 34.5, "lon": -121.0, "alt_ft": 9000.0, "gs": 260.0,
                   "heading": 110, "change": "D", "ts": now - 200}
     canvas.render(flight_design.render(
-        s, label="Sample frame", shapes=lib, units=units.get("imperial"), now=viewer,
+        s, label="Sample frame", shapes=lib, units=units.get("aviation"), now=viewer,
         footnote=("Next", "Los Angeles → San Francisco", "UA1234 · 14/Dec/2026 · 09:10"),
         schedule_line=flight_design.schedule_line(s, "Europe/London", "en"), lang="en"),
         out, "stress-flight-dateline-en")
@@ -178,6 +182,12 @@ def stress():
     canvas.render(next_design.render(one, name="Maria Giovanna", lang="it",
                                      now=viewer.replace(tzinfo=None), shapes=lib),
                   out, "stress-next-single-it")
+    # two flights, tomorrow, gate and tail number published, in nautical miles
+    two = [dict(many[0], delay_min=0), many[2]]
+    canvas.render(next_design.render(two, name="Sam", lang="en",
+                                     now=viewer.replace(tzinfo=None), shapes=lib,
+                                     units=units.get("aviation")),
+                  out, "stress-next-two-en")
 
 
 stress()

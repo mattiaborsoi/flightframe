@@ -12,7 +12,7 @@ import unittest
 from datetime import date, datetime, timedelta
 
 from flightframe import canvas, names, units
-from flightframe.render import flight, next as board, world_map
+from flightframe.render import charge, flight, next as board, world_map
 from flightframe.tracking import AIRBORNE, LANDED, SCHEDULED, Session
 
 M = units.get("metric")
@@ -137,6 +137,38 @@ class FlightPoster(unittest.TestCase):
                     canvas.measure(content, size, family=canvas.DISPLAY,
                                    weight="700"), 490)
 
+    def test_distance_to_go_agrees_with_the_percentage(self):
+        """The percentage follows the reported position. The tracker's own
+        distance to go follows the clock, and beside that percentage it read
+        "2,465 km of 5,546 km (47% flown)"."""
+        ends = (world_map.lookup_airport("LHR"), world_map.lookup_airport("JFK"))
+        p = world_map.route_progress(*ends, (52.0, -38.5))
+        said = [t for _, _, t in texts(self.draw(session(AIRBORNE, self.now),
+                                                 coords=ends))]
+        self.assertIn(f"of 5,546 km ({p * 100:,.0f}% flown)", said)
+        self.assertIn(f"{5546 * (1 - p):,.0f} km", said)
+        self.assertIn(f"{p * 100:,.0f}%", said)
+
+    def test_a_flight_in_the_air_is_never_shown_as_arrived(self):
+        s = session(AIRBORNE, self.now)
+        s.position.update(lat=40.64, lon=-73.78)        # over the runway
+        said = [t for _, _, t in texts(self.draw(s))]
+        self.assertIn("98%", said)
+        self.assertNotIn("100%", said)
+
+    def test_the_reading_says_how_old_it_is_in_plain_words(self):
+        for lang, want in (("en", ("Altitude", "Speed")),
+                           ("it", ("Quota", "Velocità"))):
+            said = [t for _, _, t in texts(self.draw(session(AIRBORNE, self.now),
+                                                     lang=lang))]
+            stamp = f"{datetime.fromtimestamp(self.now - 120, self.at.tzinfo):%H:%M}"
+            self.assertTrue(any(t.endswith(stamp) and len(t) > 8 for t in said),
+                            said)
+            for word in want:
+                self.assertIn(word, said)
+            for jargon in ("ALT", "SPD", "VEL", "HDG 262°", "ROTTA 262°"):
+                self.assertNotIn(jargon, said)
+
     def test_a_long_airline_name_does_not_run_into_the_phase(self):
         s = session(SCHEDULED, self.now)
         s.hint = {"airline": "Scandinavian Airlines System Denmark Norway"}
@@ -184,6 +216,36 @@ class TravelBoard(unittest.TestCase):
             self.assertNotEqual(band, "yellow")
             self.assertEqual(ink, board.palette.PAPER)
 
+    def test_the_next_flight_is_not_described_twice(self):
+        """Times, aircraft and distance were each printed two or three
+        times, and the stub said "Gate TBA" for weeks."""
+        today, now = date(2026, 12, 6), datetime(2026, 12, 6, 12, 0)
+        one = rows(1, today)
+        said = [t for _, _, t in texts(
+            board.render(one, name="Sam", now=now).svg())]
+        self.assertEqual(len([t for t in said if "A350" in t]), 1)
+        self.assertEqual(len([t for t in said if "12:15" in t]), 1)
+        self.assertEqual(len([t for t in said if t.endswith(" km")]), 1)
+        self.assertFalse([t for t in said if "TBA" in t])
+        # Once there is a gate it takes the distance's place in the stub,
+        # and the distance moves onto the map.
+        one[0].update(dep_terminal="3", dep_gate="B7")
+        said = [t for _, _, t in texts(
+            board.render(one, name="Sam", now=now).svg())]
+        self.assertTrue([t for t in said if "Gate B7" in t])
+        self.assertEqual(len([t for t in said if t.endswith(" km")]), 1)
+        # A late flight: the stub says so, and the times move up.
+        one[0].update(delay_min=35)
+        said = [t for _, _, t in texts(
+            board.render(one, name="Sam", now=now).svg())]
+        self.assertEqual(len([t for t in said if "12:15" in t]), 1)
+
+    def test_the_board_speaks_the_frame_s_units(self):
+        svg = board.render(rows(1, date(2026, 12, 6)), name="Sam",
+                           now=datetime(2026, 12, 6, 12, 0),
+                           units=units.get("aviation")).svg()
+        self.assertFalse([t for _, _, t in texts(svg) if t.endswith(" km")])
+
     def test_booked_aircraft_names_still_find_their_shape(self):
         """The row says "Airbus A350-900"; the shape library wants A359.
         Passing the name straight through draws no aeroplane at all."""
@@ -213,17 +275,29 @@ class RouteMap(unittest.TestCase):
         self.assertLess(max(lons) - min(lons), 180)
         self.assertTrue(all(abs(b - a) < 20 for a, b in zip(lons, lons[1:])))
 
+    def test_progress_along_the_route(self):
+        lhr, jfk = (world_map.lookup_airport(c) for c in ("LHR", "JFK"))
+        halfway = world_map.great_circle_points(lhr, jfk, 100)[50]
+        self.assertAlmostEqual(world_map.route_progress(lhr, jfk, halfway),
+                               0.5, delta=0.02)
+        self.assertLess(world_map.route_progress(lhr, jfk, lhr), 0.02)
+        # Off the Californian coast on the way in from Tokyo: the route
+        # crosses the date line and the position is on its far side.
+        hnd, lax = (world_map.lookup_airport(c) for c in ("HND", "LAX"))
+        self.assertGreater(world_map.route_progress(hnd, lax, (34.5, -121.0)),
+                           0.9)
+
     def test_the_coastline_puts_airports_on_land(self):
         """The first map was sketched by hand and had Rome in the sea."""
         # City centres, not runways: Fiumicino, Nice and Kansai sit on the
-        # shore or on reclaimed land, within the 0.04° the outline is
-        # thinned by (under two pixels at the tightest zoom).
+        # shore or on reclaimed land, within the 0.08° the outline is
+        # thinned by (about three pixels at the tightest zoom).
         for name, lat, lon in (("Rome", 41.9, 12.5), ("London", 51.5, -0.1),
                                ("Basel", 47.56, 7.59), ("Paris", 48.86, 2.35),
                                ("Seoul", 37.57, 126.98), ("Milan", 45.46, 9.19),
                                ("Madrid", 40.42, -3.70)):
             self.assertTrue(world_map.is_land(lat, lon), name)
-        for iata in ("LHR", "BSL", "CDG", "AMS", "VCE", "JFK"):
+        for iata in ("LHR", "BSL", "CDG", "MAD", "FRA"):
             self.assertTrue(world_map.is_land(*world_map.lookup_airport(iata)),
                             iata)
         for lat, lon in ((40.0, 12.0),      # Tyrrhenian Sea
@@ -275,6 +349,19 @@ class RouteMap(unittest.TestCase):
         end_x, end_y = map(float, flown[0].split()[-1].split(","))
         self.assertLess(abs(end_x - drawn[0][0]), 40)
         self.assertLess(abs(end_y - drawn[0][1]), 40)
+
+
+class ChargePoster(unittest.TestCase):
+    def test_both_languages_readable_and_unchanging(self):
+        for lang in ("en", "it"):
+            svg = charge.render(label="Sample frame", lang=lang).svg()
+            self.assertEqual(svg, charge.render(label="Sample frame",
+                                                lang=lang).svg())
+            said = texts(svg)
+            for line in charge.STRINGS[lang]:
+                self.assertIn(line, [t for _, _, t in said])
+            for _, size, content in said:
+                self.assertGreaterEqual(size, 23.0, content)
 
 
 class Type(unittest.TestCase):

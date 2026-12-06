@@ -7,7 +7,7 @@ is in github.com/nvkelso/natural-earth-vector under geojson/). It is 1.6 MB
 and far more detailed than a 1028-pixel map can show, so this thins it:
 
   * each ring is simplified (Douglas-Peucker) to TOLERANCE degrees, about
-    two pixels at the tightest zoom the posters use;
+    three pixels at the tightest zoom the posters use;
   * islands too small to draw as more than a speck are dropped;
   * coordinates are rounded to two decimals, about a kilometre.
 
@@ -19,11 +19,12 @@ is committed, so a render never touches the network.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from pathlib import Path
 
-TOLERANCE = 0.04          # degrees
-MIN_EXTENT = 0.12         # degrees: a ring narrower AND shorter than this goes
+TOLERANCE = 0.08          # degrees
+MIN_DIAGONAL = 0.35       # degrees: a ring whose bounding box is smaller goes
 OUT = Path(__file__).resolve().parent.parent / "flightframe/render/land.json"
 
 
@@ -76,8 +77,8 @@ def main(path: str) -> int:
             before += len(ring)
             pts = [(float(x), float(y)) for x, y in ring]
             xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-            if (max(xs) - min(xs) < MIN_EXTENT
-                    and max(ys) - min(ys) < MIN_EXTENT):
+            if math.hypot(max(xs) - min(xs),
+                          max(ys) - min(ys)) < MIN_DIAGONAL:
                 if n == 0:
                     break               # a speck of an island: skip it all
                 continue                # a speck of a lake: fill it in
