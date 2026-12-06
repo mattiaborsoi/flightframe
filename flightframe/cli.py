@@ -39,21 +39,6 @@ def _engine(app, registry=None, echo=None) -> tracking.Engine:
     return tracking.Engine(store, client, registry)
 
 
-def _posters(settings) -> dict:
-    """The modules that draw this tenant's posters: the redesign for a
-    frame that has been switched to it, the posters as they were for every
-    other frame. `new` says which, because only the redesign takes the
-    route's coordinates and the frame's units."""
-    from . import display
-    from .render import (charge, charge_classic, flight_classic, next,
-                         next_classic)
-    if display.Selection(settings.data_dir).style() == "swiss":
-        return {"flight": flight_design, "next": next, "charge": charge,
-                "new": True}
-    return {"flight": flight_classic, "next": next_classic,
-            "charge": charge_classic, "new": False}
-
-
 def _render_flight(session, registry, tenant, settings, lib) -> None:
     """Draw the tracked-flight poster for one tenant, or remove the stale
     one when nothing is tracked. Otherwise the last flight lingers in the
@@ -67,8 +52,7 @@ def _render_flight(session, registry, tenant, settings, lib) -> None:
         now = datetime.now(ZoneInfo(tenant["tz"]))
     except (KeyError, ValueError):
         now = datetime.now().astimezone()
-    posters = _posters(settings)
-    line = posters["flight"].schedule_line(session, tenant["tz"], lang)
+    line = flight_design.schedule_line(session, tenant["tz"], lang)
     coords = None
     if session.row_id is not None:
         for row in registry.flights_for(tenant["id"], resolve_follow=True):
@@ -86,12 +70,10 @@ def _render_flight(session, registry, tenant, settings, lib) -> None:
                 and row.get(f"{side}_lon") is not None else None
                 for side in ("origin", "destination"))
             break
-    c = posters["flight"].render(
+    c = flight_design.render(
         session, label=settings.label, shapes=lib, units=settings.units,
-        now=now, footnote=_next_flight_line(registry, tenant, session,
-                                            posters["next"]),
-        schedule_line=line, lang=lang,
-        **({"coords": coords} if posters["new"] else {}))
+        now=now, footnote=_next_flight_line(registry, tenant, session),
+        schedule_line=line, lang=lang, coords=coords)
     canvas_mod.render(c, settings.out_dir, "flight")
 
 
@@ -263,6 +245,7 @@ def cmd_firmware(args) -> int:
 def cmd_run_renderer(args) -> int:
     """The service loop: advance every tracked flight, then draw every
     active tenant's posters."""
+    from .render import charge as charge_design
     from . import schedule as schedule_mod
     app = config.load_app()
     registry = Registry(app.registry_path)
@@ -306,9 +289,8 @@ def cmd_run_renderer(args) -> int:
                 # The charge poster: cheap, and canvas.render skips the write
                 # (and therefore the frame skips the blit) when unchanged.
                 canvas_mod.render(
-                    _posters(settings)["charge"].render(
-                        label=settings.label,
-                        lang=tenant.get("lang") or "en"),
+                    charge_design.render(label=settings.label,
+                                         lang=tenant.get("lang") or "en"),
                     settings.out_dir, "charge")
                 _render_next(registry, tenant, settings)
             except Exception as exc:     # one tenant must not kill the rest
@@ -354,11 +336,10 @@ def _schedule_line(row, tenant) -> str | None:
         return left
 
 
-def _next_flight_line(registry, tenant, session, board) -> tuple | None:
+def _next_flight_line(registry, tenant, session) -> tuple | None:
     """"Next: Milan -> Copenhagen · SK1516 · 19/Nov/2026" for the tracked
-    poster's footer — the row after the one being flown, connections first.
-    Worded by `board`, the tenant's own travel board, so the two agree."""
-    _date_str, _row_route = board._date_str, board._row_route
+    poster's footer — the row after the one being flown, connections first."""
+    from .render.next import _date_str, _row_route
     from datetime import date as _date
     rows = [r for r in registry.flights_for(tenant["id"], resolve_follow=True)
             if r["status"] == "upcoming" and r["id"] != session.row_id]
@@ -376,16 +357,15 @@ def _next_flight_line(registry, tenant, session, board) -> tuple | None:
 
 def _render_next(registry, tenant, settings) -> None:
     """The travel board, rendered from the (possibly followed) flight list."""
-    posters = _posters(settings)
+    from .render import next as next_design
     flights = registry.flights_for(tenant["id"], resolve_follow=True)
     _attach_cities(flights, settings)
     followed = tenant.get("follows_flights_of")
     owner = registry.tenant(followed) if followed else tenant
     lib = shapes_mod.Library(settings.cache_dir, settings.user_agent)
-    c = posters["next"].render(
-        flights, name=(owner or tenant)["name"],
-        lang=tenant.get("lang") or "en", shapes=lib,
-        **({"units": settings.units} if posters["new"] else {}))
+    c = next_design.render(flights, name=(owner or tenant)["name"],
+                           lang=tenant.get("lang") or "en", shapes=lib,
+                           units=settings.units)
     canvas_mod.render(c, settings.out_dir, "next")
 
 
@@ -443,19 +423,6 @@ def cmd_tenant(args) -> int:
         print(f"tenant {args.id} enabled")
     elif args.action == "rotate-secret":
         print(f"new secret: {registry.tenant_rotate_secret(args.id)}")
-    elif args.action == "style":
-        from . import display
-        tenant = registry.tenant(args.id)
-        if not tenant:
-            print(f"no tenant {args.id}", file=sys.stderr)
-            return 1
-        chosen = display.Selection(app.tenant_data(args.id))
-        if args.style:
-            ok, said = chosen.set_style(args.style)
-            print(said, file=sys.stdout if ok else sys.stderr)
-            if not ok:
-                return 2
-        print(f"tenant {args.id}: {chosen.style()} posters")
     return 0
 
 
@@ -580,11 +547,8 @@ def main(argv: list[str] | None = None) -> int:
 
     tn = sub.add_parser("tenant", help="manage tenants")
     tn.add_argument("action", choices=("add", "list", "disable", "enable",
-                                       "rotate-secret", "style"))
+                                       "rotate-secret"))
     tn.add_argument("id", nargs="?", help="tenant id (slug)")
-    tn.add_argument("style", nargs="?", choices=("classic", "swiss"),
-                    help="style: which drawing of the posters the "
-                         "tenant's frame gets (omit to see it)")
     tn.add_argument("--name", help="display name (share pages)")
     tn.add_argument("--lat", type=float, default=51.5154)
     tn.add_argument("--lon", type=float, default=-0.1410)

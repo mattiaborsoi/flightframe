@@ -91,10 +91,3 @@ placeholder location; `tools/preview_posters.py` draws every state of both
 posters the same way. The posters are set in Barlow Condensed, Inter and
 IBM Plex Mono (all SIL Open Font License), which the Dockerfile installs
 and which are not redistributed here.
-
-The posters come in two styles. `classic` is the original drawing and what
-every frame shows unless told otherwise; `swiss` is the December 2026
-redesign (renders in `docs/redesign/`). The style is chosen per tenant, so
-one frame can try the new posters while another keeps the old:
-
-    flightframe tenant style <tenant> swiss      # or classic; omit to see it
