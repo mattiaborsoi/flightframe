@@ -2,15 +2,15 @@
 
 Three things live here: a table of airport coordinates for when the dated
 schedule has not supplied them, a great-circle route between two points,
-and a very simplified outline of the world's land to draw it over. The
-outline is a sketch, good for telling an ocean from a continent and no
-more; it is not survey data. Nothing here touches the network, so a render
-is the same on every machine and in every test.
+and the world's coastlines to draw it over (land.json, thinned from Natural
+Earth by tools/build_land.py). Nothing here touches the network, so a
+render is the same on every machine and in every test.
 """
 from __future__ import annotations
 
+import json
 import math
-from typing import Iterable
+from pathlib import Path
 
 from .. import canvas as canvas_mod
 from .. import palette
@@ -122,26 +122,51 @@ AIRPORT_COORDS: dict[str, tuple[float, float]] = {
     "SCL": (-33.393, -70.786),
 }
 
-LAND_POLYGONS: tuple[list[tuple[float, float]], ...] = (
-    [(-5.5, 50.1), (-2, 50.6), (1.4, 51.1), (1.7, 52.6), (0.1, 53.5), (-1.5, 55.6), (-2, 57.7), (-5.2, 58.6), (-5.8, 56.5), (-4.8, 55), (-3.2, 53.4), (-5.1, 51.7), (-5.5, 50.1)],
-    [(-10.1, 51.8), (-6.2, 52.2), (-6, 54.4), (-7.5, 55.3), (-9.9, 54.2), (-10.1, 51.8)],
-    [(-24, 64), (-14.2, 64.3), (-13.5, 66), (-22.6, 66.3), (-24, 64)],
-    [(-9.3, 38.7), (-8.9, 37), (-5.5, 36), (-0.4, 38.3), (3.2, 42.4), (5.4, 43.3), (7.5, 43.8), (9, 44.4), (10.4, 43.5), (12.3, 41.7), (15.8, 38), (18.4, 40.1), (16, 41.9), (13.5, 43.6), (12.3, 45.4), (13.8, 45.6), (15.5, 43.6), (19.4, 41), (22.5, 36.7), (24, 38), (23, 40.5), (26.2, 40.6), (29, 41.2), (27, 38.4), (30.5, 36.5), (35.8, 36.7), (34.5, 31.3), (32.3, 31.3), (35, 29.5), (39, 21.5), (43.4, 12.6), (53, 16.5), (59.8, 22.5), (56.2, 26.2), (51, 25.5), (48.5, 30), (56.5, 27.1), (66.5, 25), (72.8, 19), (77.5, 8.1), (80.2, 13), (88.2, 21.8), (92.5, 21), (97.5, 16), (100.5, 13.5), (103.8, 1.3), (104.5, 8.5), (109.2, 13), (106.5, 20.8), (114.2, 22.3), (121.8, 31.2), (119.5, 34.8), (122.4, 37.3), (117.8, 39), (122, 40.5), (125, 39.5), (126.3, 34.7), (129.1, 35.1), (129.3, 37.6), (127.5, 39.2), (131, 42.6), (135.5, 44), (141, 53), (138, 59), (156.5, 51), (162, 60), (178, 66), (160, 70), (130, 72), (104, 77), (75, 72), (58, 69.5), (40, 67.5), (30, 70), (20, 70.2), (12, 66), (5, 61.5), (5.8, 58.6), (10.7, 59.8), (11.8, 57.5), (13, 55.4), (18.5, 59.5), (21, 65.5), (25.5, 65), (21.5, 60.5), (27.5, 60.2), (24.5, 59.4), (21, 56), (18.5, 54.5), (14, 54), (10.8, 54.4), (10.6, 57.6), (8.3, 56.5), (8.5, 53.9), (4.8, 53), (1.8, 50.9), (-1.8, 49.6), (-4.7, 48.3), (-1.5, 46.5), (-1.7, 43.4), (-9.1, 43.2), (-9.3, 38.7)],
-    [(12.4, 37.8), (15.6, 38.2), (15.1, 36.7), (12.4, 37.8)],
-    [(8.2, 41), (9.8, 41.2), (9.6, 39), (8.4, 39.1), (8.2, 41)],
-    [(8.6, 42.6), (9.5, 42.9), (9.4, 41.4), (8.6, 41.7), (8.6, 42.6)],
-    [(130, 31.5), (131.5, 33.8), (135.5, 34.4), (140.8, 35.8), (141.5, 41), (145.5, 43.5), (141.5, 45.3), (139.8, 41.5), (136.5, 37), (130.5, 33.8), (130, 31.5)],
-    [(120.2, 22), (121.6, 22.8), (121.9, 25.2), (120.8, 24.9), (120.2, 22)],
-    [(-44, 60), (-22, 70), (-18, 81.5), (-55, 82), (-70, 76.5), (-53, 68), (-44, 60)],
-    [(-166, 60), (-150, 60.5), (-135, 57.5), (-125, 49), (-124.2, 40.5), (-120.5, 34.5), (-117.1, 32.5), (-110, 23), (-105, 20), (-95, 16), (-83, 9.5), (-77.5, 8.8), (-83.5, 15), (-87, 21.5), (-97, 21.5), (-97.2, 26), (-90, 29.2), (-82.5, 28), (-80.2, 25.5), (-81.2, 31), (-75.5, 35.5), (-74, 40.6), (-70, 41.8), (-66.5, 44.8), (-60, 46.5), (-55.5, 52), (-64, 60), (-78, 62.5), (-83, 55), (-94, 59), (-95, 69), (-135, 69.5), (-156, 71.2), (-166, 66), (-166, 60)],
-    [(-59.3, 47.6), (-53, 46.8), (-53.2, 49.5), (-55.8, 51.5), (-59.3, 47.6)],
-    [(-84.9, 21.9), (-74.2, 20.2), (-75.5, 21.2), (-84.9, 21.9)],
-    [(-5.8, 35.8), (10.5, 37.2), (11.5, 33.2), (20, 32.5), (32.3, 31.3), (35, 27.5), (43.2, 12.6), (51.3, 11.8), (41.5, -1.5), (40.5, -15), (32.8, -26), (28, -33), (18.4, -34.4), (14.5, -22.5), (12, -6), (9.5, 4), (2.5, 6.4), (-7.5, 4.5), (-17.4, 14.7), (-16, 21), (-10, 30), (-5.8, 35.8)],
-    [(44, -25), (47, -25), (50.2, -15.5), (49.3, -12), (44, -19.5), (44, -25)],
-    [(-77.5, 8.8), (-71, 11.5), (-60, 8.5), (-50, 1), (-35, -6), (-38.5, -13), (-43, -23), (-53.5, -34), (-65, -43), (-68, -54.8), (-74.5, -52), (-73.5, -37), (-71, -18.5), (-81.3, -4.8), (-79.5, 2), (-77.5, 8.8)],
-    [(114, -22), (122, -17.5), (131, -12), (142.5, -11), (153.5, -28), (150, -37.5), (138.5, -35.5), (129, -31.8), (115, -34.2), (114, -22)],
-    [(167, -46), (174, -41.5), (178, -37.5), (173, -35), (170.5, -43), (167, -46)],
-)
+_LAND_FILE = Path(__file__).with_name("land.json")
+_LAND: list[tuple[tuple[float, float, float, float], list[list[float]]]] | None = None
+
+
+def land() -> list[tuple[tuple[float, float, float, float], list[list[float]]]]:
+    """The world's land as [(bounding box, rings)], loaded once.
+
+    A ring is a flat [lon, lat, lon, lat, ...]; the first ring of a polygon
+    is its coast and any others are holes (the Caspian). The box is
+    (west, south, east, north), so a map can skip what it cannot see.
+    Built from Natural Earth by tools/build_land.py.
+    """
+    global _LAND
+    if _LAND is None:
+        loaded = []
+        try:
+            polygons = json.loads(_LAND_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            polygons = []        # no coastlines is a plainer map, not a crash
+        for rings in polygons:
+            coast = rings[0]
+            lons, lats = coast[0::2], coast[1::2]
+            loaded.append(((min(lons), min(lats), max(lons), max(lats)), rings))
+        _LAND = loaded
+    return _LAND
+
+
+def is_land(lat: float, lon: float) -> bool:
+    """True when the point is on land, by the same outline the map draws."""
+    for (west, south, east, north), rings in land():
+        if not (west <= lon <= east and south <= lat <= north):
+            continue
+        inside = False
+        for ring in rings:              # even-odd: a hole flips it back
+            n = len(ring) // 2
+            for i in range(n):
+                x1, y1 = ring[2 * i], ring[2 * i + 1]
+                j = (i + 1) % n
+                x2, y2 = ring[2 * j], ring[2 * j + 1]
+                if (y1 > lat) != (y2 > lat) and \
+                        lon < x1 + (lat - y1) * (x2 - x1) / (y2 - y1):
+                    inside = not inside
+        if inside:
+            return True
+    return False
 
 
 def lookup_airport(iata: str | None) -> tuple[float, float] | None:
@@ -324,18 +349,34 @@ def render_route_map(
         lat_v += lat_step
 
     # Landmasses
-    for poly in LAND_POLYGONS:
-        lons = [lon for lon, _ in poly]
-        lats = [lat for _, lat in poly]
-        if max(lats) < min_lat or min(lats) > max_lat:
+    for (west, south, east, north), rings in land():
+        if north < min_lat or south > max_lat:
             continue
         for turn in (-360.0, 0.0, 360.0):
-            if max(lons) + turn < min_lon or min(lons) + turn > max_lon:
+            if east + turn < min_lon or west + turn > max_lon:
                 continue
-            pts = " ".join("{:.1f},{:.1f}".format(*proj(lat, lon + turn))
-                           for lon, lat in poly)
-            c.add(f'<polygon points="{pts}" fill="{paper}" stroke="{ink}" '
-                  f'stroke-width="2.4" stroke-linejoin="round"/>')
+            fill, coast = [], []
+            for ring in rings:
+                pts = ["{:.1f} {:.1f}".format(*proj(ring[i + 1], ring[i] + turn))
+                       for i in range(0, len(ring), 2)]
+                fill.append("M" + "L".join(pts) + "Z")
+                # The data cuts Chukotka and Fiji along the 180th meridian.
+                # That cut is not a coast: fill across it, do not outline it.
+                n = len(pts)
+                seam = [abs(ring[i]) > 179.99 for i in range(0, len(ring), 2)]
+                pen_down = False
+                for i in range(n + 1):
+                    a, b = (i - 1) % n, i % n
+                    if i and seam[a] and seam[b]:
+                        pen_down = False
+                        continue
+                    coast.append(("L" if pen_down else "M") + pts[b])
+                    pen_down = True
+            c.add(f'<path d="{"".join(fill)}" fill="{paper}" '
+                  f'fill-rule="evenodd"/>')
+            c.add(f'<path d="{"".join(coast)}" fill="none" stroke="{ink}" '
+                  f'stroke-width="2.4" stroke-linejoin="round" '
+                  f'stroke-linecap="round"/>')
     for lx, ly, lbl in labels:
         c.halo_text(lx, ly, lbl, size=23, family=mono, weight="500", halo_width=5)
 

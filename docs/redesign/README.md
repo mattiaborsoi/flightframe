@@ -11,6 +11,10 @@ phases (`scheduled`, `airborne`, `landed`) plus `estimated` (no live data);
 the layouts that break first: long names, eight queued flights, a route
 across the date line, airports the map does not know, a short hop in Italy.
 
-Known wrong: the map's land outline is a rough hand-made sketch (see
-`stress-flight-landed-short-it.png`, where Rome sits in the sea). It is
-being replaced with real coastline data.
+The map's land is real coastline data: Natural Earth 1:50m land, thinned
+to about 24,000 points by `tools/build_land.py` and stored in
+`flightframe/render/land.json` (the hand-made sketch that put Rome in the
+sea is gone). Its styling is unchanged and still open: paper land with a
+2.4 px ink outline on a blue stipple sea. Islands under 0.12 degrees across
+are dropped, so airports built on small or reclaimed islands (Hong Kong,
+Kansai, Incheon) show as a dot just off the coast.

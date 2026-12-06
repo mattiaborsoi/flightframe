@@ -213,6 +213,40 @@ class RouteMap(unittest.TestCase):
         self.assertLess(max(lons) - min(lons), 180)
         self.assertTrue(all(abs(b - a) < 20 for a, b in zip(lons, lons[1:])))
 
+    def test_the_coastline_puts_airports_on_land(self):
+        """The first map was sketched by hand and had Rome in the sea."""
+        # City centres, not runways: Fiumicino, Nice and Kansai sit on the
+        # shore or on reclaimed land, within the 0.04° the outline is
+        # thinned by (under two pixels at the tightest zoom).
+        for name, lat, lon in (("Rome", 41.9, 12.5), ("London", 51.5, -0.1),
+                               ("Basel", 47.56, 7.59), ("Paris", 48.86, 2.35),
+                               ("Seoul", 37.57, 126.98), ("Milan", 45.46, 9.19),
+                               ("Madrid", 40.42, -3.70)):
+            self.assertTrue(world_map.is_land(lat, lon), name)
+        for iata in ("LHR", "BSL", "CDG", "AMS", "VCE", "JFK"):
+            self.assertTrue(world_map.is_land(*world_map.lookup_airport(iata)),
+                            iata)
+        for lat, lon in ((40.0, 12.0),      # Tyrrhenian Sea
+                         (45.0, -30.0),     # mid-Atlantic
+                         (45.5, -4.0),      # Bay of Biscay
+                         (42.0, 51.0)):     # Caspian Sea
+            self.assertFalse(world_map.is_land(lat, lon), (lat, lon))
+
+    def test_the_cut_along_the_date_line_is_not_drawn_as_a_coast(self):
+        c = canvas.Canvas()
+        world_map.render_route_map(c, x=86, y=332, width=1028, height=460,
+                                   origin_iata="HND", dest_iata="LAX")
+        coasts = re.findall(r'<path d="([^"]+)" fill="none"', c.svg())
+        self.assertTrue(coasts)
+        for d in coasts:
+            for stroke in d.split("M")[1:]:
+                xs = [float(p.split()[0]) for p in stroke.split("L")]
+                ys = [float(p.split()[1]) for p in stroke.split("L")]
+                for i in range(1, len(xs)):
+                    upright = abs(xs[i] - xs[i - 1]) < 0.2
+                    self.assertFalse(upright and abs(ys[i] - ys[i - 1]) > 40,
+                                     "a long upright stroke: the 180° seam")
+
     def test_unknown_airports_still_draw_a_route(self):
         c = canvas.Canvas()
         world_map.render_route_map(c, x=86, y=332, width=1028, height=460,
