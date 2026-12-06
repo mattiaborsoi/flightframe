@@ -9,7 +9,8 @@ All data is made up. `flight-*` is the tracked-flight poster in its three
 phases (`scheduled`, `airborne`, `landed`) plus `estimated` (no live data);
 `next-*` is the travel board; `charge-*` is the low-battery poster; `-en` /
 `-it` is the language; `stress-*` are the layouts that break first: long
-names, eight queued flights, two flights with a gate and nautical miles, a
+names, eight queued flights, five flights (the most that keep the map), two
+flights with a gate and nautical miles, a
 route across the date line, airports the map does not know, a short hop in
 Italy.
 

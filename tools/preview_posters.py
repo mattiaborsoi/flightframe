@@ -182,6 +182,10 @@ def stress():
     canvas.render(next_design.render(one, name="Maria Giovanna", lang="it",
                                      now=viewer.replace(tzinfo=None), shapes=lib),
                   out, "stress-next-single-it")
+    # five flights: the most that still gets the route map
+    canvas.render(next_design.render(rows + many[3:5], name="Sam", lang="en",
+                                     now=viewer.replace(tzinfo=None), shapes=lib),
+                  out, "stress-next-five-en")
     # two flights, tomorrow, gate and tail number published, in nautical miles
     two = [dict(many[0], delay_min=0), many[2]]
     canvas.render(next_design.render(two, name="Sam", lang="en",

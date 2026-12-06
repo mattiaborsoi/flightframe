@@ -256,6 +256,17 @@ class TravelBoard(unittest.TestCase):
             board.render(one, name="Sam", now=now).svg())]
         self.assertEqual(len([t for t in said if "12:15" in t]), 1)
 
+    def test_the_route_map_stays_while_the_whole_list_fits_under_it(self):
+        """It was drawn for three flights or fewer, and the owner's own
+        list of five showed none."""
+        today, now = date(2026, 12, 6), datetime(2026, 12, 6, 12, 0)
+        for n in range(1, 9):
+            svg = board.render(rows(n, today), name="Sam", now=now).svg()
+            self.assertEqual("next-hero-map" in svg, n <= 5, n)
+            if n <= 5:           # and no flight is pushed off the page
+                for i in range(n):
+                    self.assertIn(f"SK{900 + i}", svg)
+
     def test_the_board_speaks_the_frame_s_units(self):
         svg = board.render(rows(1, date(2026, 12, 6)), name="Sam",
                            now=datetime(2026, 12, 6, 12, 0),

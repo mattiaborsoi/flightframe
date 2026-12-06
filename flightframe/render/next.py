@@ -271,7 +271,9 @@ def render(
     hero, rest = flights[0], flights[1:]
     shown = rest[:6]
     hidden = len(rest) - len(shown)
-    sparse = len(flights) <= 3
+    # The next flight comes with its route map for as long as the whole
+    # list still fits beneath it: five flights. A longer list is a timetable.
+    with_map = len(flights) <= 5
 
     hero_date = date.fromisoformat(hero["date"])
     days = (hero_date - now.date()).days
@@ -369,12 +371,12 @@ def render(
     c.text(812, perf_y + 98, col3_val, weight="400",
            size=fit(col3_val, 28, 302, weight="400"))
 
-    # 5. Adaptive Lower Half (hero route map when sparse, timetable ledger below)
+    # 5. Lower half: the route map with the queue under it, or a timetable
     queue_start_y = 716
-    if sparse:
-        # Adaptive map height eliminates any blank band under 1-3 flight queues:
-        # 1 flight -> 724px, 2 flights -> 480px, 3 flights -> 360px
-        map_h = 724 if not shown else (480 if len(shown) == 1 else 360)
+    if with_map:
+        # The map takes what the queue leaves, so there is no blank band:
+        # alone 724 px, then 480, 360, 300, and 280 over four rows.
+        map_h = {0: 724, 1: 480, 2: 360, 3: 300}.get(len(shown), 280)
         map_y = 712
         world_map.render_route_map(
             c, x=86, y=map_y, width=1028, height=map_h,
