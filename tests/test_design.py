@@ -382,6 +382,74 @@ class ChargePoster(unittest.TestCase):
                 self.assertGreaterEqual(size, 23.0, content)
 
 
+class Styles(unittest.TestCase):
+    """The redesign reaches a frame only when that frame is switched to it."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = Path(tempfile.mkdtemp())
+
+    def chosen(self):
+        from flightframe import display
+        return display.Selection(self.dir)
+
+    def posters(self):
+        from types import SimpleNamespace
+        from flightframe import cli
+        return cli._posters(SimpleNamespace(data_dir=self.dir))
+
+    def test_a_frame_nobody_has_touched_keeps_the_posters_it_had(self):
+        from flightframe.render import (charge_classic, flight_classic,
+                                        next_classic)
+        self.assertEqual(self.chosen().style(), "classic")
+        got = self.posters()
+        self.assertIs(got["next"], next_classic)
+        self.assertIs(got["flight"], flight_classic)
+        self.assertIs(got["charge"], charge_classic)
+        self.assertFalse(got["new"])
+        (self.dir / "display.json").write_text('{"design": "next"}')
+        self.assertEqual(self.chosen().style(), "classic")
+        (self.dir / "display.json").write_text('{"style": "art deco"}')
+        self.assertEqual(self.chosen().style(), "classic")
+
+    def test_switching_a_frame_over_and_back(self):
+        self.assertTrue(self.chosen().set_style("swiss")[0])
+        got = self.posters()
+        self.assertIs(got["next"], board)
+        self.assertIs(got["flight"], flight)
+        self.assertIs(got["charge"], charge)
+        self.assertTrue(got["new"])
+        self.assertFalse(self.chosen().set_style("art deco")[0])
+        self.assertEqual(self.chosen().style(), "swiss")
+        self.assertTrue(self.chosen().set_style("classic")[0])
+        self.assertFalse(self.posters()["new"])
+
+    def test_choosing_a_design_does_not_undo_the_style(self):
+        self.chosen().set_style("swiss")
+        self.assertTrue(self.chosen().set("next")[0])
+        self.assertEqual(self.chosen().style(), "swiss")
+        self.assertEqual(self.chosen().current(), "next")
+
+    def test_the_old_posters_still_draw(self):
+        from flightframe.render import (charge_classic, flight_classic,
+                                        next_classic)
+        now = time.time()
+        at = datetime.fromtimestamp(now).astimezone()
+        for phase in (SCHEDULED, AIRBORNE, LANDED):
+            svg = flight_classic.render(
+                session(phase, now), label="Test", shapes=NoShapes(), units=M,
+                now=at, lang="it",
+                footnote=("Poi", "New York → London", "BA112 · 18:30")).svg()
+            self.assertIn("JFK", svg)
+        svg = next_classic.render(rows(3, date(2026, 12, 6)), name="Sam",
+                                  lang="it", now=datetime(2026, 12, 6, 12, 0)
+                                  ).svg()
+        self.assertIn("SK900", svg)
+        self.assertIn("Caricami", charge_classic.render(label="Test",
+                                                        lang="it").svg())
+
+
 class Type(unittest.TestCase):
     def test_measure_and_fit(self):
         wide = canvas.measure("Terminal 5 · Uscita B36", 60,
