@@ -56,153 +56,335 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="flightframe">
-<meta name="theme-color" content="#2F4B7C">
-<link rel="manifest" href="/manifest.json">\n<link rel="icon" type="image/png" href="/favicon.png">
+<meta name="apple-mobile-web-app-title" content="FlightFrame">
+<meta name="theme-color" content="#F4F2EC" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" type="image/png" href="/favicon.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
-<title>flightframe</title>
+<title>FlightFrame</title>
 <style>
   :root {
     color-scheme: light dark;
-    --bg:#f4f3ef; --card:#fff; --fg:#16150f; --muted:#6b6a61; --line:#dedbd2;
-    --accent:#2F4B7C; --good:#3f6b4a; --warn:#9c8420; --bad:#9E3B32;
+    --bg:#F4F2EC; --surface:#FAF9F5; --input:#FFFFFF; --fg:#181816;
+    --muted:#5C5951; --line:#DDD9CE; --line-strong:#C8C3B6;
+    --accent:#2F4B7C; --good:#3F6B4A; --warn:#9C7A14; --bad:#9E3B32;
+    --ink:#181816; --paper:#DAD8CE; --bezel:#23211E; --mat:#ECE9E0;
+    --mono:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#17171a; --card:#1f1f23; --fg:#ecebe6; --muted:#9a988e;
-            --line:#33333a; --accent:#8fb0e0; --good:#7fb08c; --warn:#d4bb52; }
+    :root {
+      --bg:#131312; --surface:#1B1B19; --input:#141413; --fg:#ECEAE3;
+      --muted:#9A968B; --line:#2F2E2A; --line-strong:#43413B;
+      --accent:#7CA0D8; --good:#7AB38A; --warn:#D8B84E; --bad:#E07B72;
+      --ink:#ECEAE3; --paper:#242320; --bezel:#090908; --mat:#2A2925;
+    }
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  body { margin:0; padding:max(20px, env(safe-area-inset-top)) 16px 60px;
-         background:var(--bg); color:var(--fg);
-         font:15px/1.6 ui-sans-serif,system-ui,-apple-system,sans-serif; }
-  .wrap { max-width:1500px; margin:0 auto; }
-  header { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:baseline;
-           border-bottom:1px solid var(--line); padding-bottom:14px; margin-bottom:18px; }
-  header #logout { margin-left:auto; font-size:13px; padding:8px 13px;
-                   color:var(--muted); }
-  h1 { font-size:19px; font-weight:600; margin:0; }
-  .meta { color:var(--muted); font-size:13px; }
-  .dot { display:inline-block; width:8px; height:8px; border-radius:50%;
-         background:var(--good); margin-right:7px; vertical-align:1px; }
-  .dot.stale{background:var(--warn)} .dot.cold{background:var(--bad)}
+  body {
+    margin:0; background:var(--bg); color:var(--fg);
+    padding-bottom:max(48px, env(safe-area-inset-bottom));
+    font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
 
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px;
-           padding:15px; margin-bottom:22px; }
-  .panel h2 { font-size:14px; font-weight:600; margin:0 0 10px; }
-  .row { display:flex; gap:9px; flex-wrap:wrap; }
-  input { flex:1 1 150px; min-width:0; font:16px/1.3 inherit; padding:12px 13px;
-          border:1px solid var(--line); border-radius:9px; background:var(--bg);
-          color:var(--fg); text-transform:uppercase; }
-  button { font:15px/1 inherit; font-weight:500; padding:12px 17px; border-radius:9px;
-           border:1px solid var(--line); background:var(--bg); color:var(--fg);
-           cursor:pointer; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button.next { border-color:var(--accent); color:var(--accent); }
-  button.ghost[disabled] { opacity:1; cursor:default; }
+  /* Six-ink Spectra 6 top hairline */
+  .inks { display:flex; height:4px; }
+  .inks i { flex:1; }
+  .inks i:nth-child(1){background:#1B1B1B} .inks i:nth-child(2){background:#9E3B32}
+  .inks i:nth-child(3){background:#C9A227} .inks i:nth-child(4){background:#3F6B4A}
+  .inks i:nth-child(5){background:#2F4B7C} .inks i:nth-child(6){background:#DAD8CE}
+
+  /* Sticky top bar: clean 3-zone contract */
+  header.topbar {
+    position:sticky; top:0; z-index:20;
+    background:color-mix(in srgb, var(--surface) 94%, transparent);
+    backdrop-filter:blur(8px);
+    border-bottom:1px solid var(--line);
+    padding-top:env(safe-area-inset-top);
+  }
+  .topbar-in {
+    max-width:1220px; margin:0 auto; padding:0 20px; height:58px;
+    display:flex; align-items:center; justify-content:space-between; gap:16px;
+  }
+  .brand { display:flex; align-items:center; gap:10px; min-width:0; }
+  .brand img { width:26px; height:26px; border-radius:6px; border:1px solid var(--line); flex-shrink:0; }
+  h1 { font-size:18px; font-weight:700; margin:0; letter-spacing:-0.015em; white-space:nowrap; }
+  .status-line {
+    font-size:13px; color:var(--muted); white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; font-variant-numeric:tabular-nums;
+  }
+  .status-line .stale { color:var(--warn); }
+  .status-line .cold { color:var(--bad); font-weight:600; }
+  #logout {
+    flex-shrink:0; padding:8px 13px; min-height:36px; font-size:13px; font-weight:500;
+    background:transparent; color:var(--muted); border:1px solid var(--line);
+    border-radius:3px; cursor:pointer; white-space:nowrap;
+    transition:color .15s, border-color .15s;
+  }
+  #logout:hover { color:var(--fg); border-color:var(--fg); }
+
+  /* Two-column Swiss editorial layout */
+  .wrap { max-width:1220px; margin:0 auto; padding:28px 20px 0; }
+  .layout {
+    display:grid; grid-template-columns:clamp(300px, 30vw, 390px) minmax(0, 1fr);
+    gap:36px; align-items:start;
+  }
+  @media (max-width:920px) {
+    .layout { grid-template-columns:1fr; gap:28px; }
+    .status-line { display:none; }
+  }
+
+  /* Left column: sticky physical wall frame stage */
+  .stage { position:sticky; top:78px; }
+  @media (max-width:920px) { .stage { position:static; max-width:440px; margin:0 auto; width:100%; } }
+  .stage-head {
+    display:flex; align-items:baseline; justify-content:space-between; gap:12px;
+    margin-bottom:12px;
+  }
+  .eyebrow {
+    font-family:var(--mono); font-size:11.5px; font-weight:600;
+    letter-spacing:0.06em; text-transform:uppercase; color:var(--muted);
+  }
+  .stage-state { font-size:13px; font-weight:600; color:var(--accent); }
+  .bezel {
+    background:var(--bezel); padding:12px;
+    box-shadow:0 22px 44px -20px rgba(0,0,0,.38);
+  }
+  .mat { background:var(--mat); padding:12px; border:1px solid rgba(255,255,255,.08); }
+  .glass {
+    aspect-ratio:3/4; background:var(--paper); border:1px solid rgba(0,0,0,.14);
+    overflow:hidden; display:block; text-decoration:none;
+  }
+  .glass img { width:100%; height:100%; object-fit:contain; display:block; }
+  .glass.missing {
+    display:grid; place-items:center; color:var(--muted); font-size:13px;
+    text-align:center; padding:24px;
+  }
+  .stage-meta {
+    margin-top:12px; display:flex; flex-wrap:wrap; align-items:center;
+    justify-content:space-between; gap:8px; font-size:12.5px; color:var(--muted);
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+  }
+  .stage-meta a { color:var(--accent); text-decoration:none; font-family:inherit; }
+  .stage-meta a:hover { text-decoration:underline; }
+
+  /* Compact segmented view switcher (only shown when >1 poster exists) */
+  .seg {
+    margin-top:14px; display:flex; gap:4px; padding:3px;
+    background:var(--surface); border:1px solid var(--line); border-radius:3px;
+  }
+  .seg[hidden] { display:none; }
+  .seg button {
+    flex:1; padding:8px 10px; min-height:36px; font-size:12.5px; font-weight:600;
+    border:none; border-radius:2px; background:transparent; color:var(--muted);
+    cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    transition:background-color .15s, color .15s;
+  }
+  .seg button.on { background:var(--ink); color:var(--surface); }
+  .seg button:not(.on):hover { color:var(--fg); }
+
+  /* Right column: operational sections separated by clean borders */
+  .workspace { display:flex; flex-direction:column; gap:24px; min-width:0; }
+  .panel {
+    background:var(--surface); border:1px solid var(--line); border-radius:4px;
+    padding:22px 24px;
+  }
+  @media (max-width:600px) { .panel { padding:18px 16px; } }
+  .panel-head {
+    display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
+    gap:8px 16px; margin-bottom:14px;
+  }
+  .panel h2 { font-size:16px; font-weight:700; margin:0; letter-spacing:-0.01em; }
+  .panel .sub { font-size:13px; color:var(--muted); }
+
+  /* Controls */
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:stretch; }
+  input, select {
+    font-family:inherit; font-size:16px; line-height:1.35;
+    padding:10px 12px; min-height:42px;
+    border:1px solid var(--line); border-radius:3px;
+    background:var(--input); color:var(--fg); min-width:0;
+    transition:border-color .15s;
+  }
+  input:focus, select:focus {
+    outline:2px solid var(--accent); outline-offset:-1px; border-color:var(--accent);
+  }
+  #flight { flex:1 1 160px; font-family:var(--mono); font-weight:600; text-transform:uppercase; letter-spacing:0.04em; }
+  button {
+    font-family:inherit; font-size:14px; line-height:1; font-weight:600;
+    padding:10px 16px; min-height:42px;
+    border-radius:3px; border:1px solid var(--line-strong); background:var(--surface);
+    color:var(--fg); cursor:pointer; white-space:nowrap;
+    transition:background-color .15s, color .15s, border-color .15s, transform .1s;
+  }
+  button:hover { border-color:var(--fg); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button:active { transform:scale(.99); }
+  button.primary { background:var(--ink); border-color:var(--ink); color:var(--surface); }
+  button.primary:hover { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 45%, var(--line)); }
+  button.danger:hover { background:var(--bad); border-color:var(--bad); color:#fff; }
   button[hidden] { display:none; }
-  figure.showing { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); }
-  .badge { font-size:11px; font-weight:500; color:var(--accent); letter-spacing:.4px; }
-  button:active { transform:scale(.98); }
-  .note { font-size:13px; color:var(--muted); margin-top:10px; }
-  .note.err { color:var(--bad); }
-  .tracked { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap;
-             font-size:15px; margin-bottom:9px; }
-  .tracked b { font-size:20px; font-weight:600; }
-  .pill { font-size:12px; font-weight:500; padding:3px 9px; border-radius:99px;
-          border:1px solid var(--line); color:var(--muted); }
-  .pill.air{color:var(--good);border-color:currentColor}
-  .pill.gap{color:var(--warn);border-color:currentColor}
-  .pill.down{color:var(--bad);border-color:currentColor}
+  .note { font-size:13px; color:var(--muted); margin-top:10px; line-height:1.5; }
+  .note.err { color:var(--bad); font-weight:500; }
+  .note.ok { color:var(--good); font-weight:500; }
 
-  .grid { display:grid; gap:18px; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); }
-  figure { margin:0; background:var(--card); border:1px solid var(--line);
-           border-radius:11px; overflow:hidden; }
-  .frame { aspect-ratio:3/4; background:#dad8ce; display:block; }
-  .frame img { width:100%; height:100%; object-fit:contain; display:block; }
-  .frame.missing { display:grid; place-items:center; color:#6b6a61; font-size:13px; }
-  figcaption { padding:12px 14px 14px; border-top:1px solid var(--line); }
-  .name { font-weight:600; }
-  .desc { color:var(--muted); font-size:12.5px; margin-top:2px; }
-  .stamp { color:var(--muted); font-size:12px; margin-top:8px;
-           font-variant-numeric:tabular-nums; }
-  a.full { color:inherit; text-decoration:none; }
-  footer { margin-top:30px; color:var(--muted); font-size:12.5px; }
+  /* Active tracked flight readout */
+  .tracked-box {
+    padding:14px 16px; margin-bottom:14px; border:1px solid var(--line);
+    border-radius:3px; background:var(--bg);
+  }
+  .tracked-top {
+    display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between;
+    gap:6px 14px;
+  }
+  .tracked-id { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .tracked-id b { font-family:var(--mono); font-size:18px; font-weight:700; letter-spacing:0.02em; }
+  .tracked-route { font-size:15px; font-weight:600; }
+  .tracked-phase { font-size:13px; font-weight:600; color:var(--accent); }
+  .tracked-phase.air { color:var(--good); }
+  .tracked-phase.gap { color:var(--warn); }
+  .tracked-phase.down { color:var(--bad); }
+  .tracked-meta {
+    margin-top:6px; font-size:13px; color:var(--muted);
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+  }
+  .prog { margin-top:10px; height:4px; background:var(--line); overflow:hidden; }
+  .prog i { display:block; height:100%; background:var(--good); transition:width .3s; }
+  .prog i.gap { background:var(--warn); }
+  .prog i.down { background:var(--bad); }
+
+  /* Optional design picker (hidden automatically when only 1 design exists) */
+  #picker-panel[hidden] { display:none; }
+  #picker { display:flex; gap:8px; flex-wrap:wrap; }
+  #picker button.on { background:var(--ink); border-color:var(--ink); color:var(--surface); }
+  #picker button.next { border-color:var(--accent); color:var(--accent); }
+
+  footer.colophon {
+    max-width:1220px; margin:32px auto 0; padding:18px 20px 0;
+    border-top:1px solid var(--line); color:var(--muted); font-size:12.5px;
+    display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 16px;
+  }
 </style>
-</head><body><div class="wrap">
+</head><body>
+<div class="inks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
 
-<header>
-  <h1>flightframe</h1>
-  <div class="meta" id="status">loading…</div>
-  <button id="logout" title="Sign out of this browser">Sign out</button>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <img src="/favicon.png" alt="">
+      <h1>FlightFrame</h1>
+    </div>
+    <div class="status-line" id="status">Loading&hellip;</div>
+    <button id="logout" type="button" title="Sign out of this browser">Sign out</button>
+  </div>
 </header>
 
-<div class="panel">
-  <h2>On the frame</h2>
-  <div class="row" id="picker"></div>
-  <div class="note" id="picknote"></div>
-</div>
+<main class="wrap">
+  <div class="layout">
+    <aside class="stage" aria-label="Live frame preview">
+      <div class="stage-head">
+        <span class="eyebrow">On the wall</span>
+        <span class="stage-state" id="stage_state">Loading&hellip;</span>
+      </div>
+      <div class="bezel">
+        <div class="mat">
+          <a class="glass missing" id="stage_link" target="_blank" rel="noopener">
+            <span id="stage_img_wrap">Waiting for first render&hellip;</span>
+          </a>
+        </div>
+      </div>
+      <div class="seg" id="stage_tabs" hidden role="tablist" aria-label="Rendered posters"></div>
+      <div class="stage-meta">
+        <span id="stage_stamp">&mdash;</span>
+        <a id="stage_open" target="_blank" rel="noopener" hidden>Open full PNG &rarr;</a>
+      </div>
+    </aside>
 
-<div class="panel">
-  <h2>Track a flight</h2>
-  <div id="tracked"></div>
-  <div class="row">
-    <input id="flight" placeholder="BA117" autocapitalize="characters"
-           autocomplete="off" autocorrect="off" spellcheck="false"
-           enterkeyhint="go" aria-label="Flight number">
-    <button class="primary" id="go">Track</button>
-    <button id="stop">Stop</button>
+    <div class="workspace">
+      <section class="panel" id="picker-panel" hidden>
+        <div class="panel-head">
+          <h2>Poster mode</h2>
+          <span class="sub" id="picknote"></span>
+        </div>
+        <div id="picker"></div>
+      </section>
+
+      <section class="panel" id="track-panel">
+        <div class="panel-head">
+          <h2>Track a flight</h2>
+          <span class="sub">Takes over the frame until 30 min after landing</span>
+        </div>
+        <div id="tracked"></div>
+        <div class="row">
+          <input id="flight" placeholder="BA117" autocapitalize="characters"
+                 autocomplete="off" autocorrect="off" spellcheck="false"
+                 enterkeyhint="go" aria-label="Flight number">
+          <button class="primary" id="go" type="button">Track flight</button>
+          <button class="danger" id="stop" type="button" hidden>Stop tracking</button>
+        </div>
+        <div class="note" id="note">Enter a flight number to follow it live right away, or add upcoming flights below so tracking starts automatically.</div>
+      </section>
+
+      <!--SETTINGS-->
+    </div>
   </div>
-  <div class="note" id="note">Enter the flight number as printed on the ticket.
-    It takes over the frame until 30 minutes after landing.</div>
-</div>
+</main>
 
-<div class="grid" id="grid"></div>
-
-<footer>
-  Previews use the same six inks as the panel. Each render also writes a
-  960,000-byte .bin beside the PNG. Checks for new renders every 5 seconds.
+<footer class="colophon">
+  <span>FlightFrame &middot; 13.3&Prime; six-colour e-paper</span>
+  <span id="footer_status">Updates automatically</span>
 </footer>
 
-</div><script>
+<script>
 const DESIGNS = __DESIGNS__;
-const grid = document.getElementById('grid');
 const statusEl = document.getElementById('status');
+const footerStatusEl = document.getElementById('footer_status');
 const noteEl = document.getElementById('note');
 const trackedEl = document.getElementById('tracked');
+const stopBtn = document.getElementById('stop');
+const stageLink = document.getElementById('stage_link');
+const stageOpen = document.getElementById('stage_open');
+const stageWrap = document.getElementById('stage_img_wrap');
+const stageStamp = document.getElementById('stage_stamp');
+const stageState = document.getElementById('stage_state');
+const stageTabs = document.getElementById('stage_tabs');
+
 const seen = {};
+let activePreview = null;
+let lastState = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+function ago(s) {
+  if (s < 60) return Math.round(s) + 's ago';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  return Math.round(s / 3600) + ' h ago';
+}
 
 document.getElementById('logout').onclick = async () => {
-  try { await fetch('/logout', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:'{}'}); }
-  finally { location.href = '/login'; }
+  try {
+    await fetch('/logout', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:'{}'});
+  } finally { location.href = '/login'; }
 };
-
-grid.innerHTML = DESIGNS.map(d => `
-  <figure id="card-${d[0]}" hidden>
-    <a class="full" href="/img/${d[0]}.png" target="_blank" rel="noopener">
-      <div class="frame missing" id="f-${d[0]}">not rendered yet</div>
-    </a>
-    <figcaption>
-      <div class="name">${d[1]}</div>
-      <div class="desc">${d[2]}</div>
-      <div class="badge" id="b-${d[0]}"></div>
-      <div class="stamp" id="s-${d[0]}">—</div>
-    </figcaption>
-  </figure>`).join('');
-
-function ago(s){ if(s<60) return Math.round(s)+'s ago';
-  if(s<3600) return Math.round(s/60)+' min ago'; return Math.round(s/3600)+' h ago'; }
 
 async function sendTo(path, body, target) {
   target.className = 'note';
-  target.textContent = 'working…';
+  target.textContent = 'Working…';
   try {
-    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
-                                 body: JSON.stringify(body||{})});
+    const r = await fetch(path, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body || {})
+    });
     const d = await r.json();
     target.textContent = d.message || '';
-    if (!d.ok) target.className = 'note err';
+    target.className = d.ok ? 'note ok' : 'note err';
     poll();
   } catch (e) {
     target.className = 'note err';
@@ -210,34 +392,24 @@ async function sendTo(path, body, target) {
   }
 }
 
-async function send(path, body) {
-  noteEl.className = 'note';
-  noteEl.textContent = 'working…';
-  try {
-    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
-                                 body: JSON.stringify(body||{})});
-    const d = await r.json();
-    noteEl.textContent = d.message || '';
-    if (!d.ok) noteEl.className = 'note err';
-    poll();
-  } catch (e) {
-    noteEl.className = 'note err';
-    noteEl.textContent = 'Could not reach the server.';
-  }
-}
+document.getElementById('go').onclick = () =>
+  sendTo('/api/track', {flight: document.getElementById('flight').value}, noteEl);
+stopBtn.onclick = () => sendTo('/api/untrack', {}, noteEl);
+document.getElementById('flight').addEventListener('keydown', e => {
+  if (e.key === 'Enter') document.getElementById('go').click();
+});
 
 function drawPicker(state) {
+  const panel = document.getElementById('picker-panel');
   const p = document.getElementById('picker');
+  const multi = (state.selectable || []).length > 1;
+  panel.hidden = !multi;
+  if (!multi) return;
   if (p.dataset.built !== 'yes') {
-    // The tracked flight is a real state of the frame, so it belongs in the
-    // picker. It is not selectable here — the flight controls own it — but
-    // showing the stored choice as active while a flight is on the wall was
-    // simply wrong about what the frame is displaying.
-    p.innerHTML = '<button data-design="flight" class="ghost" disabled>' +
-                  'Tracked flight</button>' +
+    p.innerHTML = '<button data-design="flight" disabled>Tracked flight</button>' +
       state.selectable.map(n => {
         const d = DESIGNS.find(x => x[0] === n);
-        return `<button data-design="${n}">${d ? d[1] : n}</button>`;
+        return '<button type="button" data-design="' + esc(n) + '">' + esc(d ? d[1] : n) + '</button>';
       }).join('');
     p.dataset.built = 'yes';
     p.querySelectorAll('button:not([disabled])').forEach(b =>
@@ -253,71 +425,121 @@ function drawPicker(state) {
   });
   const sel = DESIGNS.find(x => x[0] === state.selected);
   document.getElementById('picknote').textContent = state.tracking
-    ? `${state.tracking.label} is on the frame; it returns to ` +
-      `${sel ? sel[1] : state.selected} 30 minutes after landing.`
-    : 'The frame shows this until you change it.';
+    ? state.tracking.label + ' is on the frame; returns to ' + (sel ? sel[1] : state.selected) + ' after landing.'
+    : 'Shown until you pick another design.';
 }
 
-document.getElementById('go').onclick = () =>
-  send('/api/track', {flight: document.getElementById('flight').value});
-document.getElementById('stop').onclick = () => send('/api/untrack');
-document.getElementById('flight').addEventListener('keydown', e => {
-  if (e.key === 'Enter') document.getElementById('go').click();
-});
-
 function renderTracked(t) {
+  stopBtn.hidden = !t;
   if (!t) { trackedEl.innerHTML = ''; return; }
   const cls = t.status === 'airborne' ? (t.estimated ? 'gap' : 'air')
             : t.status === 'landed' ? 'down' : '';
   const bits = [];
-  if (t.progress != null) bits.push(Math.round(t.progress*100) + '% flown');
+  if (t.progress != null) bits.push(Math.round(t.progress * 100) + '% flown');
   if (t.eta_minutes != null && t.status !== 'landed') {
-    const m = t.eta_minutes;
-    bits.push(m < 60 ? Math.round(m)+' min left'
-      : Math.floor(m/60)+'h '+String(Math.round(m%60)).padStart(2,'0')+'m left');
+    const m = Math.round(t.eta_minutes);   // round first: 179.6 is 3h 00m, not 2h 60m
+    bits.push(m < 60 ? m + ' min left'
+      : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm left');
   }
-  if (t.panel_interval_s) bits.push('frame every '+Math.round(t.panel_interval_s/60)+' min');
-  trackedEl.innerHTML = `<div class="tracked">
-    <b>${t.label}</b><span>${t.route}</span>
-    <span class="pill ${cls}">${t.status_text}</span>
-    <span class="meta">${bits.join(' · ')}</span></div>`;
+  if (t.panel_interval_s) bits.push('wakes every ' + Math.round(t.panel_interval_s / 60) + ' min');
+  const route = String(t.route || '').replace(' to ', ' → ');
+  const pct = t.status === 'landed' ? 100 : Math.max(2, Math.min(100, Math.round((t.progress || 0) * 100)));
+  trackedEl.innerHTML =
+    '<div class="tracked-box">' +
+      '<div class="tracked-top">' +
+        '<div class="tracked-id"><b>' + esc(t.label) + '</b><span class="tracked-route">' + esc(route) + '</span></div>' +
+        '<span class="tracked-phase ' + cls + '">' + esc(t.status_text) + '</span>' +
+      '</div>' +
+      (bits.length ? '<div class="tracked-meta">' + esc(bits.join(' · ')) + '</div>' : '') +
+      (t.status !== 'scheduled' ? '<div class="prog"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' : '') +
+    '</div>';
+}
+
+function drawStage(state) {
+  const existing = (state.designs || []).filter(d => d.exists);
+  if (!existing.length) {
+    stageState.textContent = 'No poster yet';
+    stageLink.className = 'glass missing';
+    stageWrap.textContent = 'Waiting for the first render…';
+    stageStamp.textContent = '—';
+    stageTabs.hidden = true;
+    stageLink.removeAttribute('href');
+    stageOpen.hidden = true;
+    seen._stageKey = seen._tabsKey = null;
+    return;
+  }
+  // The stage follows the frame: when what is on the wall changes (a flight
+  // starts or ends), go back to it, whichever tab the reader had picked.
+  if (seen._showing !== state.showing || !activePreview ||
+      !existing.some(d => d.name === activePreview)) {
+    seen._showing = state.showing;
+    activePreview = existing.some(d => d.name === state.showing) ? state.showing : existing[0].name;
+  }
+  const cur = existing.find(d => d.name === activePreview) || existing[0];
+  const meta = DESIGNS.find(x => x[0] === cur.name);
+  // The tracked-flight poster stays on disk after its flight is over: with
+  // nothing tracked it is the last flight, not something waiting its turn.
+  const titleOf = d => {
+    const m = DESIGNS.find(x => x[0] === d.name);
+    return d.on_demand && !state.tracking ? 'Last tracked flight' : (m ? m[1] : d.name);
+  };
+  const title = titleOf(cur);
+  stageState.textContent = cur.name === state.showing ? 'Showing now · ' + title
+    : (cur.on_demand && !state.tracking ? 'Not on the frame · ' + title : 'Standby · ' + title);
+  const href = '/img/' + encodeURIComponent(cur.name) + '.png?v=' + cur.mtime;
+  stageLink.href = href;
+  stageOpen.href = href;
+  stageOpen.hidden = false;
+  if (seen._stageKey !== cur.name + ':' + cur.mtime) {
+    seen._stageKey = cur.name + ':' + cur.mtime;
+    stageLink.className = 'glass';
+    stageWrap.innerHTML = '<img alt="' + esc(title) + ' poster preview" src="' + href + '">';
+  }
+  stageStamp.textContent = cur.clock + ' · ' + ago(cur.age) + ' · ' + cur.kb + ' kB';
+
+  stageTabs.hidden = existing.length < 2;
+  // Rebuilt only when something changed: redrawing every poll would take
+  // keyboard focus off the tab the reader is on.
+  const tabsKey = existing.map(d => d.name).join(',') + '|' + cur.name + '|' +
+                  state.showing + '|' + !!state.tracking;
+  if (existing.length >= 2 && seen._tabsKey !== tabsKey) {
+    seen._tabsKey = tabsKey;
+    stageTabs.innerHTML = existing.map(d => {
+      const label = titleOf(d) + (d.name === state.showing ? ' (live)' : '');
+      const on = d.name === cur.name;
+      return '<button type="button" role="tab" aria-selected="' + on + '" class="' + (on ? 'on' : '') + '" data-p="' + esc(d.name) + '">' + esc(label) + '</button>';
+    }).join('');
+    stageTabs.querySelectorAll('button').forEach(b => {
+      b.onclick = () => { activePreview = b.dataset.p; if (lastState) drawStage(lastState); };
+    });
+  }
 }
 
 async function poll() {
   let state;
-  try { state = await (await fetch('/api/state',{cache:'no-store'})).json(); }
-  catch(e){ statusEl.innerHTML = '<span class="dot cold"></span>server unreachable'; return; }
-
+  try { state = await (await fetch('/api/state', {cache:'no-store'})).json(); }
+  catch (e) {
+    statusEl.innerHTML = '<span class="cold">Server unreachable</span>';
+    return;
+  }
+  lastState = state;
   renderTracked(state.tracking);
   drawPicker(state);
+  drawStage(state);
 
   let newest = Infinity;
   for (const d of state.designs) {
-    const card = document.getElementById('card-' + d.name);
-    card.hidden = !d.exists;
-    if (!d.exists) continue;
-    const on = d.name === state.showing;
-    card.className = on ? 'showing' : '';
-    document.getElementById('b-' + d.name).textContent = on ? 'ON THE FRAME' : '';
-    if (!d.on_demand) newest = Math.min(newest, d.age);
-    if (seen[d.name] !== d.mtime) {
-      seen[d.name] = d.mtime;
-      const box = document.getElementById('f-' + d.name);
-      box.className = 'frame';
-      box.innerHTML = `<img alt="${d.name} preview" src="/img/${d.name}.png?v=${d.mtime}">`;
-    }
-    document.getElementById('s-'+d.name).textContent =
-      `${d.clock} · ${ago(d.age)} · ${d.kb} kB`;
+    if (d.exists && !d.on_demand) newest = Math.min(newest, d.age);
   }
   const cls = newest < 150 ? '' : (newest < 900 ? 'stale' : 'cold');
-  statusEl.innerHTML = `<span class="dot ${cls}"></span>${state.label} · newest render ` +
-    (newest === Infinity ? 'none' : ago(newest));
+  const stamp = newest === Infinity ? 'no renders yet' : 'updated ' + ago(newest);
+  statusEl.innerHTML = esc(state.label) + ' · <span class="' + cls + '">' + esc(stamp) + '</span>';
+  footerStatusEl.textContent = state.label + ' · ' + stamp;
 }
 
 poll();
 setInterval(poll, 5000);
-</script></body></html>
-"""
+</script></body></html>"""
 
 STATUS_TEXT = {
     tracking.SCHEDULED: "not yet airborne",
@@ -540,7 +762,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/", "/index.html"):
             page = PAGE.replace("__DESIGNS__", json.dumps(DESIGNS))
-            page = page.replace("</body>", pages.SETTINGS_SNIPPET + "</body>")
+            page = page.replace("<!--SETTINGS-->", pages.SETTINGS_SNIPPET)
             self._send(page.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/api/state":
             self._json(self._state(user))

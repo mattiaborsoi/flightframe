@@ -7,252 +7,355 @@ working lines would be churn without benefit. These are the additions.
 LOGIN_PAGE = """<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="icon" type="image/png" href="/favicon.png">
-<title>flightframe</title>
+<title>FlightFrame — Sign in</title>
 <style>
-  :root { color-scheme: light dark;
-          --bg:#f4f3ef; --card:#fff; --fg:#16150f; --muted:#6b6a61;
-          --line:#dedbd2; --accent:#2F4B7C; --bad:#9E3B32; }
+  :root {
+    color-scheme: light dark;
+    --bg:#F4F2EC; --surface:#FAF9F5; --input:#FFFFFF; --fg:#181816;
+    --muted:#5C5951; --line:#DDD9CE; --accent:#2F4B7C; --accent-h:#243B63;
+    --bad:#9E3B32; --ink:#1B1B1B;
+  }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#17171a; --card:#1f1f23; --fg:#ecebe6; --muted:#9a988e;
-            --line:#33333a; --accent:#8fb0e0; --bad:#e0837a; }
+    :root {
+      --bg:#131312; --surface:#1B1B19; --input:#141413; --fg:#ECEAE3;
+      --muted:#9A968B; --line:#2F2E2A; --accent:#7CA0D8; --accent-h:#96B5E4;
+      --bad:#E07B72; --ink:#ECEAE3;
+    }
   }
   * { box-sizing:border-box; }
-  body { margin:0; min-height:100vh; display:grid; place-items:center;
-         background:var(--bg); color:var(--fg); padding:24px;
-         font:16px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif; }
-  .card { width:min(380px, 100%); background:var(--card);
-          border:1px solid var(--line); border-radius:16px; overflow:hidden; }
-  /* the six inks of the glass, as a hairline across the top of the card */
+  body {
+    margin:0; min-height:100svh; display:grid; place-items:center;
+    padding:max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+    background:var(--bg); color:var(--fg);
+    font:15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .card {
+    width:min(400px, 100%); background:var(--surface);
+    border:1px solid var(--line); border-radius:4px; overflow:hidden;
+  }
+  /* Six hardware inks of the Spectra 6 glass */
   .inks { display:flex; height:5px; }
   .inks i { flex:1; }
-  .inks i:nth-child(1){background:#16150f} .inks i:nth-child(2){background:#9E3B32}
-  .inks i:nth-child(3){background:#c9a227} .inks i:nth-child(4){background:#3f6b4a}
+  .inks i:nth-child(1){background:#1B1B1B} .inks i:nth-child(2){background:#9E3B32}
+  .inks i:nth-child(3){background:#C9A227} .inks i:nth-child(4){background:#3F6B4A}
   .inks i:nth-child(5){background:#2F4B7C} .inks i:nth-child(6){background:#DAD8CE}
-  .inner { padding:30px 28px 26px; }
-  .brand { display:flex; align-items:center; gap:13px; margin-bottom:6px; }
-  .brand img { width:44px; height:44px; border-radius:10px; }
-  h1 { font-size:22px; font-weight:650; margin:0; letter-spacing:.2px; }
-  p.sub { color:var(--muted); margin:0 0 24px; font-size:14px; }
-  label { display:block; font-size:12px; font-weight:600; color:var(--muted);
-          margin:15px 0 5px; text-transform:uppercase; letter-spacing:.07em; }
-  input { width:100%; font-size:16px; padding:11px 13px;
-          border:1px solid var(--line); border-radius:10px;
-          background:var(--bg); color:var(--fg); }
-  input:focus { outline:2px solid var(--accent); outline-offset:0;
-                border-color:transparent; }
-  button { margin-top:22px; width:100%; font-size:16px; font-weight:600;
-           padding:12px; border:none; border-radius:10px;
-           background:var(--accent); color:#fff; cursor:pointer; }
+  .inner { padding:32px 28px 28px; }
+  .brand { display:flex; align-items:center; gap:14px; margin-bottom:10px; }
+  .brand img { width:40px; height:40px; border-radius:8px; border:1px solid var(--line); }
+  h1 { font-size:24px; font-weight:700; margin:0; letter-spacing:-0.02em; }
+  p.sub { color:var(--muted); margin:0 0 26px; font-size:14px; line-height:1.5; }
+  label {
+    display:block; font-size:12px; font-weight:600; color:var(--muted);
+    margin:16px 0 6px; letter-spacing:0.02em;
+  }
+  input {
+    width:100%; font-family:inherit; font-size:16px; line-height:1.4; padding:11px 13px;
+    border:1px solid var(--line); border-radius:3px;
+    background:var(--input); color:var(--fg); transition:border-color .15s;
+  }
+  input:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:var(--accent); }
+  button {
+    margin-top:24px; width:100%; font-family:inherit; font-size:15px; font-weight:600;
+    padding:12px 16px; min-height:44px; border:none; border-radius:3px;
+    background:var(--ink); color:var(--surface); cursor:pointer;
+    transition:background-color .15s, transform .1s;
+  }
+  button:hover { background:var(--accent); color:#fff; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   button:active { transform:scale(.99); }
-  .err { color:var(--bad); font-size:14px; min-height:21px; margin-top:12px; }
-  footer { margin-top:18px; color:var(--muted); font-size:12px;
-           text-align:center; }
+  button[disabled] { opacity:.6; cursor:wait; }
+  .err { color:var(--bad); font-size:13.5px; min-height:20px; margin-top:12px; }
+  footer {
+    margin-top:20px; padding-top:16px; border-top:1px solid var(--line);
+    color:var(--muted); font-size:12.5px; text-align:center;
+  }
 </style></head><body>
 <form class="card" id="f">
-  <div class="inks"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="inks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
   <div class="inner">
     <div class="brand">
       <img src="/favicon.png" alt="">
-      <h1>flightframe</h1>
+      <h1>FlightFrame</h1>
     </div>
-    <p class="sub">the sky above your house, on your wall</p>
-    <label for="email">email</label>
-    <input id="email" name="email" type="email" autocomplete="username"
-           required autofocus>
-    <label for="pw">password</label>
-    <input id="pw" name="pw" type="password" autocomplete="current-password"
-           required>
-    <button>Sign in</button>
-    <div class="err" id="err"></div>
-    <footer>invite-only &middot; ask the person who built your frame</footer>
+    <p class="sub">Your upcoming flights, framed on your wall.</p>
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="username" required autofocus>
+    <label for="pw">Password</label>
+    <input id="pw" name="pw" type="password" autocomplete="current-password" required>
+    <button type="submit" id="btn">Sign in</button>
+    <div class="err" id="err" role="alert"></div>
+    <footer>Invite-only &middot; ask the person who set up your frame</footer>
   </div>
 </form>
 <script>
-document.getElementById("f").addEventListener("submit", async (e) => {
+const form = document.getElementById("f");
+const btn = document.getElementById("btn");
+const err = document.getElementById("err");
+form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const r = await fetch("/login", {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({email: email.value, password: pw.value})});
-  const j = await r.json();
-  if (j.ok) location.href = "/";
-  else document.getElementById("err").textContent = j.message || "sign-in failed";
+  err.textContent = "";
+  btn.disabled = true;
+  btn.textContent = "Signing in…";
+  try {
+    const r = await fetch("/login", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({email: email.value, password: pw.value})
+    });
+    const j = await r.json();
+    if (j.ok) { location.href = "/"; return; }
+    err.textContent = j.message || "Sign-in failed.";
+  } catch (ex) {
+    err.textContent = "Could not reach the server.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Sign in";
+  }
 });
 </script></body></html>"""
 
 
-# Injected into the gallery PAGE before </body>: a settings card with inline
-# tips, client-side validation mirroring the server's, and a geolocation
-# helper. No external services: the browser's own position API fills the
-# coordinates, which is exactly right for configuring a frame from the room
-# it hangs in.
+# Mounted in the dashboard PAGE at its <!--SETTINGS--> slot, inside the
+# right-hand column: the flight list, then the frame's settings. It uses
+# the page's own theme variables, .panel chrome and esc(). No external
+# services: the browser's own position API fills the coordinates.
 SETTINGS_SNIPPET = """
 <style>
-  #flights table { width:100%; border-collapse:collapse; margin-bottom:14px; }
-  #flights td, #flights th { text-align:left; padding:7px 10px 7px 0;
-      border-bottom:1px solid var(--line); font-size:14px; }
-  #flights th { font-size:12px; color:var(--muted); font-weight:600;
-      text-transform:uppercase; letter-spacing:.05em; }
-  #flights .st { font-size:12px; color:var(--muted); }
-  #flights .del { padding:5px 10px; font-size:13px; }
-  #flights .add { display:grid; grid-template-columns:repeat(4, 1fr);
-      gap:9px; }
-  #flights .add input { flex:initial; width:100%; text-transform:none;
-      font:15px/1.3 inherit; padding:9px 11px; border:1px solid var(--line);
-      border-radius:9px; background:var(--bg); color:var(--fg); }
-  @media (max-width:640px) { #flights .add { grid-template-columns:1fr 1fr; } }
-</style>
-<section class="panel" id="flights">
-  <h2 id="fl_title">My flights</h2>
-  <div class="note" id="fl_follow" hidden>This frame shares its flight list with the traveller's
-    travels; the list is managed from their account.</div>
-  <table id="fl_table" hidden>
-    <thead><tr><th>Date</th><th>Flight</th><th>Route</th><th>Aircraft</th>
-      <th></th><th></th></tr></thead>
-    <tbody id="fl_rows"></tbody>
-  </table>
-  <div class="add" id="fl_add">
-    <input id="f_no" placeholder="BA117" autocapitalize="characters">
-    <input id="f_date" type="date">
-    <input id="f_time" type="time" title="departure (optional)">
-    <input id="f_aircraft" placeholder="A350-900 (optional)">
-    <input id="f_from" placeholder="from: LHR">
-    <input id="f_to" placeholder="to: FCO">
-    <input id="f_note" placeholder="note (optional)">
-    <button class="primary" id="f_save">Add flight</button>
-  </div>
-  <div class="note" id="fl_msg">On the flight's day the frame starts tracking
-    it live automatically; afterwards it returns to the schedule.</div>
-</section>
-<style>
-  /* Settings card speaks the page's own design system: theme variables for
-     dark/light, .panel chrome, and it must undo two global input rules —
-     flex-grow (fields ballooned to full width) and uppercase. */
-  #settings { max-width:680px; }
-  #settings .fields { display:grid; grid-template-columns:1fr 1fr;
-                      gap:14px 18px; }
+  #flights .table-wrap { overflow-x:auto; margin-bottom:16px; }
+  #flights table { width:100%; border-collapse:collapse; }
+  #flights th, #flights td {
+    text-align:left; padding:10px 12px 10px 0; border-bottom:1px solid var(--line);
+    font-size:14px; vertical-align:middle;
+  }
+  #flights th {
+    font-family:var(--mono); font-size:11.5px; color:var(--muted); font-weight:600;
+    text-transform:uppercase; letter-spacing:0.05em; white-space:nowrap;
+  }
+  #flights td.num { font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #flights td.fno { font-family:var(--mono); font-weight:700; white-space:nowrap; }
+  #flights td.rt { white-space:nowrap; }
+  #flights .tm { color:var(--muted); margin-left:0.6ch; }
+  #flights tr.s-tracking td.st { color:var(--good); font-weight:600; }
+  #flights tr.s-done td, #flights tr.s-missed td { color:var(--muted); }
+  /* A phone has room for four columns: date over time, flight, route and
+     the remove button. Aircraft and status wait for a wider screen. */
+  @media (max-width:600px) {
+    #flights th, #flights td { font-size:13px; padding-right:8px; }
+    #flights .c-ac, #flights .c-st { display:none; }
+    #flights .tm { display:block; margin-left:0; }
+  }
+  #flights td.st { font-size:12.5px; color:var(--muted); white-space:nowrap; }
+  #flights td.act { text-align:right; padding-right:0; }
+  #flights .del {
+    padding:6px 10px; min-height:32px; font-size:12.5px; font-weight:500;
+    color:var(--muted); border-color:var(--line);
+  }
+  #flights .del:hover { color:var(--bad); border-color:var(--bad); }
+  #flights .empty {
+    padding:16px; margin-bottom:16px; border:1px dashed var(--line-strong);
+    border-radius:3px; color:var(--muted); font-size:13.5px;
+  }
+  .add-form { display:grid; grid-template-columns:1fr 1fr auto; gap:10px; align-items:end; }
+  @media (max-width:600px) { .add-form { grid-template-columns:1fr 1fr; } .add-form .add-btn { grid-column:1 / -1; } }
+  .f-group label { display:block; font-size:12px; font-weight:600; color:var(--muted); margin-bottom:4px; }
+  .f-group input, .f-group select { width:100%; }
+  #f_no { font-family:var(--mono); text-transform:uppercase; font-weight:600; }
+  details.more { margin-top:12px; }
+  details.more summary {
+    font-size:13px; font-weight:600; color:var(--accent); cursor:pointer;
+    user-select:none; list-style:none;
+  }
+  details.more summary::-webkit-details-marker { display:none; }
+  details.more summary::before { content:"+ "; font-family:var(--mono); }
+  details.more[open] summary::before { content:"− "; }
+  .more-grid {
+    margin-top:12px; display:grid; grid-template-columns:repeat(3, 1fr); gap:10px;
+  }
+  @media (max-width:600px) { .more-grid { grid-template-columns:1fr 1fr; } }
+  .more-grid .span2 { grid-column:span 2; }
+  @media (max-width:600px) { .more-grid .span2 { grid-column:1 / -1; } }
+
+  #settings .fields { display:grid; grid-template-columns:1fr 1fr; gap:16px 20px; }
   #settings .field.wide { grid-column:1 / -1; }
-  @media (max-width:560px) { #settings .fields { grid-template-columns:1fr; }
-                             #settings .field.wide { grid-column:auto; } }
-  #settings label { display:block; font-size:13px; font-weight:600;
-                    margin-bottom:2px; }
-  #settings .tip { display:block; font-size:12px; color:var(--muted);
-                   line-height:1.45; margin-bottom:6px; }
-  #settings input, #settings select {
-      flex:initial; width:100%; text-transform:none; font:15px/1.3 inherit;
-      padding:9px 11px; border:1px solid var(--line); border-radius:9px;
-      background:var(--bg); color:var(--fg); }
+  @media (max-width:600px) { #settings .fields { grid-template-columns:1fr; } #settings .field.wide { grid-column:auto; } }
+  #settings label { display:block; font-size:13px; font-weight:600; margin-bottom:2px; }
+  #settings .tip { display:block; font-size:12.5px; color:var(--muted); line-height:1.45; margin-bottom:7px; }
+  #settings input, #settings select { width:100%; }
   #settings input:invalid { border-color:var(--bad); }
-  #settings .pair { display:flex; gap:9px; align-items:center; }
+  #settings .pair { display:flex; gap:10px; align-items:center; }
   #settings .pair input { flex:1 1 0; }
-  #settings .pair button { flex:0 0 auto; white-space:nowrap; }
-  #settings .actions { margin-top:16px; display:flex; gap:12px;
-                       align-items:center; }
+  #settings .pair button { flex:0 0 auto; }
+  #settings .actions { margin-top:18px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
 </style>
+
+<section class="panel" id="flights">
+  <div class="panel-head">
+    <h2 id="fl_title">Upcoming flights</h2>
+    <span class="sub">Automatically tracked on departure day</span>
+  </div>
+  <div class="note" id="fl_follow" hidden>This frame shares its flight list with the traveller&rsquo;s account.</div>
+  <div class="empty" id="fl_empty" hidden>No flights scheduled yet. Add a flight number and date below &mdash; the route fills in automatically.</div>
+  <div class="table-wrap" id="fl_wrap" hidden>
+    <table id="fl_table">
+      <thead><tr><th>Date</th><th>Flight</th><th>Route</th><th class="c-ac">Aircraft</th><th class="c-st">Status</th><th></th></tr></thead>
+      <tbody id="fl_rows"></tbody>
+    </table>
+  </div>
+  <div id="fl_add">
+    <div class="add-form">
+      <div class="f-group">
+        <label for="f_no">Flight number</label>
+        <input id="f_no" placeholder="BA117" autocapitalize="characters">
+      </div>
+      <div class="f-group">
+        <label for="f_date">Departure date</label>
+        <input id="f_date" type="date">
+      </div>
+      <button class="primary add-btn" id="f_save" type="button">Add flight</button>
+    </div>
+    <details class="more">
+      <summary>Optional details (time, airports, aircraft, note)</summary>
+      <div class="more-grid">
+        <div class="f-group">
+          <label for="f_time">Departure time</label>
+          <input id="f_time" type="time">
+        </div>
+        <div class="f-group">
+          <label for="f_from">From (IATA)</label>
+          <input id="f_from" placeholder="LHR" autocapitalize="characters">
+        </div>
+        <div class="f-group">
+          <label for="f_to">To (IATA)</label>
+          <input id="f_to" placeholder="MXP" autocapitalize="characters">
+        </div>
+        <div class="f-group">
+          <label for="f_aircraft">Aircraft</label>
+          <input id="f_aircraft" placeholder="A320neo">
+        </div>
+        <div class="f-group span2">
+          <label for="f_note">Note</label>
+          <input id="f_note" placeholder="e.g. Visiting home">
+        </div>
+      </div>
+    </details>
+  </div>
+  <div class="note" id="fl_msg">Route airports autofill from the flight number when left blank.</div>
+</section>
+
 <section class="panel" id="settings">
-  <h2>Frame settings</h2>
+  <div class="panel-head">
+    <h2>Frame settings</h2>
+    <span class="sub">Applied on the next render and wake</span>
+  </div>
   <div class="fields">
     <div class="field">
       <label for="s_label">Place label</label>
-      <span class="tip">Printed on the posters. A neighbourhood, not your
-        exact address — it appears on the glass.</span>
+      <span class="tip">Printed in the poster footer. Use a room or city name, not a street address.</span>
       <input id="s_label" required minlength="1" maxlength="40">
     </div>
     <div class="field">
       <label for="s_units">Units</label>
-      <span class="tip">How distances and altitudes are written.</span>
+      <span class="tip">Distance, speed, and altitude formatting on the posters.</span>
       <select id="s_units">
-        <option value="metric">km / metres</option>
-        <option value="aviation">nautical miles / feet</option>
+        <option value="metric">Metric (km / m)</option>
+        <option value="aviation">Aviation (nm / ft)</option>
       </select>
     </div>
-    <div class="field wide">
-      <label>Home position</label>
-      <span class="tip">Where the frame hangs; aircraft are collected around
-        this point. Use the button (allow the location prompt) or paste
-        decimal coordinates from any map app.</span>
-      <div class="pair">
-        <input id="s_lat" type="number" required min="-90" max="90" step="any"
-               placeholder="latitude">
-        <input id="s_lon" type="number" required min="-180" max="180"
-               step="any" placeholder="longitude">
-        <button type="button" id="s_locate">Use my location</button>
-      </div>
-    </div>
-    
     <div class="field">
-      <label for="s_refresh">Refresh every (minutes)</label>
-      <span class="tip">How often the frame wakes for a new poster. Shorter
-        is fresher; longer stretches the battery. 3&#8211;360.</span>
+      <label for="s_refresh">Refresh interval (minutes)</label>
+      <span class="tip">How often the frame wakes for a fresh poster (3&ndash;360). Longer stretches battery.</span>
       <input id="s_refresh" type="number" required min="3" max="360" step="1">
     </div>
     <div class="field">
-      <label>Awake hours</label>
-      <span class="tip">Outside this window the frame sleeps on its last
-        poster. In the timezone alongside.</span>
+      <label for="s_from">Awake hours</label>
+      <span class="tip">Outside this window the frame sleeps on its last poster.</span>
       <div class="pair">
-        <input id="s_from" type="time" required>
-        <input id="s_until" type="time" required>
+        <input id="s_from" type="time" required aria-label="Awake from">
+        <input id="s_until" type="time" required aria-label="Awake until">
       </div>
     </div>
-    <div class="field">
+    <div class="field wide">
       <label for="s_tz">Timezone</label>
-      <span class="tip">IANA name; governs awake hours and timestamps.</span>
-      <input id="s_tz" required pattern="[A-Za-z_]+/[A-Za-z_+\\-0-9]+"
-             placeholder="Europe/London" list="s_tzs">
+      <span class="tip">IANA timezone used for awake hours and local timestamps.</span>
+      <input id="s_tz" required pattern="[A-Za-z_]+(/[A-Za-z0-9_+\\-]+)+" placeholder="Europe/London" list="s_tzs">
       <datalist id="s_tzs"></datalist>
     </div>
   </div>
+  <details class="more">
+    <summary>Frame location coordinates</summary>
+    <div class="fields" style="margin-top:12px;">
+      <div class="field wide">
+        <label for="s_lat">Coordinates (latitude / longitude)</label>
+        <span class="tip">Where the frame hangs. Fill with browser location or paste decimal coordinates.</span>
+        <div class="pair">
+          <input id="s_lat" type="number" required min="-90" max="90" step="any" placeholder="Latitude">
+          <input id="s_lon" type="number" required min="-180" max="180" step="any" placeholder="Longitude">
+          <button type="button" id="s_locate">Use my location</button>
+        </div>
+      </div>
+    </div>
+  </details>
   <div class="actions">
-    <button id="s_save" class="primary">Save</button>
-    <span class="note" id="s_msg"></span>
+    <button id="s_save" class="primary" type="button">Save settings</button>
+    <span class="note" id="s_msg" style="margin-top:0"></span>
   </div>
 </section>
+
 <script>
 function s_fail(msg) {
   const el = document.getElementById("s_msg");
   el.textContent = msg; el.className = "note err";
-  setTimeout(() => { el.textContent = ""; el.className = "note"; }, 4000);
+  setTimeout(() => { el.textContent = ""; el.className = "note"; }, 4500);
 }
 async function loadSettings() {
   const r = await fetch("/api/settings"); if (!r.ok) return;
   const s = await r.json();
   s_label.value = s.label; s_lat.value = s.lat; s_lon.value = s.lon;
-  s_units.value = s.units;
-  s_refresh.value = s.refresh_minutes; s_from.value = s.awake_from;
-  s_until.value = s.awake_until; s_tz.value = s.tz;
+  s_units.value = s.units; s_refresh.value = s.refresh_minutes;
+  s_from.value = s.awake_from; s_until.value = s.awake_until; s_tz.value = s.tz;
   try {
-    for (const z of Intl.supportedValuesOf("timeZone")) {
-      const o = document.createElement("option"); o.value = z;
-      document.getElementById("s_tzs").appendChild(o);
+    const dl = document.getElementById("s_tzs");
+    if (!dl.children.length) {
+      for (const z of Intl.supportedValuesOf("timeZone")) {
+        const o = document.createElement("option"); o.value = z; dl.appendChild(o);
+      }
     }
   } catch (e) {}
 }
 document.getElementById("s_locate").addEventListener("click", () => {
-  if (!navigator.geolocation) { s_fail("no location support in this browser"); return; }
+  if (!navigator.geolocation) { s_fail("Location is not available in this browser."); return; }
   navigator.geolocation.getCurrentPosition(
-    p => { s_lat.value = p.coords.latitude.toFixed(5);
-           s_lon.value = p.coords.longitude.toFixed(5); },
-    e => s_fail("location refused: " + e.message),
+    p => { s_lat.value = p.coords.latitude.toFixed(5); s_lon.value = p.coords.longitude.toFixed(5); },
+    e => s_fail("Location refused: " + e.message),
     {enableHighAccuracy: true, timeout: 10000});
 });
 document.getElementById("s_save").addEventListener("click", async () => {
   for (const el of document.querySelectorAll("#settings input"))
-    if (!el.checkValidity()) { s_fail("check the highlighted field"); el.focus(); return; }
-  if (s_from.value >= s_until.value) { s_fail("awake window must start before it ends"); return; }
-  const body = {label: s_label.value.trim(), lat: parseFloat(s_lat.value),
-    lon: parseFloat(s_lon.value),
+    if (!el.checkValidity()) {
+      // The coordinates sit in a closed disclosure: open it, or the
+      // highlighted field is one nobody can see.
+      const fold = el.closest("details"); if (fold) fold.open = true;
+      s_fail("Check the highlighted field."); el.focus(); return;
+    }
+  if (s_from.value >= s_until.value) { s_fail("Awake window must start before it ends."); return; }
+  const body = {
+    label: s_label.value.trim(), lat: parseFloat(s_lat.value), lon: parseFloat(s_lon.value),
     units: s_units.value, refresh_minutes: parseInt(s_refresh.value, 10),
-    awake_from: s_from.value, awake_until: s_until.value, tz: s_tz.value.trim()};
-  const r = await fetch("/api/settings", {method:"POST",
-    headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+    awake_from: s_from.value, awake_until: s_until.value, tz: s_tz.value.trim()
+  };
+  const r = await fetch("/api/settings", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
+  });
   const j = await r.json();
   if (j.ok) {
     const el = document.getElementById("s_msg");
-    el.textContent = "saved \u2014 takes effect from the next render and wake";
-    el.className = "note"; setTimeout(() => el.textContent = "", 4000);
-  } else s_fail(j.message || "failed");
+    el.textContent = "Saved — takes effect on the next render and wake.";
+    el.className = "note ok";
+    setTimeout(() => { el.textContent = ""; el.className = "note"; }, 4500);
+  } else s_fail(j.message || "Could not save settings.");
 });
 loadSettings();
 
@@ -262,37 +365,45 @@ async function loadFlights() {
   document.getElementById("fl_add").hidden = !j.own;
   document.getElementById("fl_follow").hidden = j.own;
   const rows = document.getElementById("fl_rows");
-  document.getElementById("fl_table").hidden = j.flights.length === 0;
-  rows.innerHTML = j.flights.map(f => `<tr>
-    <td>${f.date}${f.dep_time ? " " + f.dep_time : ""}</td>
-    <td>${f.flight_no}</td>
-    <td>${(f.origin || "?")} \u2013 ${(f.destination || "?")}</td>
-    <td>${f.aircraft || ""}</td>
-    <td class="st">${f.status}</td>
-    <td>${j.own ? `<button class="del" data-id="${f.id}">remove</button>` : ""}</td>
-  </tr>`).join("");
+  const hasFlights = j.flights.length > 0;
+  document.getElementById("fl_wrap").hidden = !hasFlights;
+  document.getElementById("fl_empty").hidden = hasFlights;
+  rows.innerHTML = j.flights.map(f => "<tr class='s-" + esc(f.status) + "'>" +
+    "<td class='num'>" + esc(f.date) + (f.dep_time ? "<span class='tm'>" + esc(f.dep_time) + "</span>" : "") + "</td>" +
+    "<td class='fno'>" + esc(f.flight_no) + "</td>" +
+    "<td class='rt'>" + esc(f.origin || "?") + " → " + esc(f.destination || "?") + "</td>" +
+    "<td class='c-ac'>" + esc(f.aircraft || "—") + "</td>" +
+    "<td class='st c-st'>" + esc(f.status) + "</td>" +
+    "<td class='act'>" + (j.own ? "<button type='button' class='del' data-id='" + esc(f.id) + "'>Remove</button>" : "") + "</td>" +
+  "</tr>").join("");
   for (const b of rows.querySelectorAll(".del"))
     b.addEventListener("click", async () => {
-      await fetch("/api/flights/delete", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({id: parseInt(b.dataset.id, 10)})});
+      await fetch("/api/flights/delete", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({id: parseInt(b.dataset.id, 10)})
+      });
       loadFlights();
     });
 }
 document.getElementById("f_save").addEventListener("click", async () => {
-  const body = {flight_no: f_no.value.trim(), date: f_date.value,
-    dep_time: f_time.value, aircraft: f_aircraft.value,
-    origin: f_from.value, destination: f_to.value, note: f_note.value};
-  const r = await fetch("/api/flights", {method:"POST",
-    headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const body = {
+    flight_no: f_no.value.trim(), date: f_date.value, dep_time: f_time.value,
+    aircraft: f_aircraft.value, origin: f_from.value, destination: f_to.value, note: f_note.value
+  };
+  const r = await fetch("/api/flights", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)
+  });
   const j = await r.json();
   const el = document.getElementById("fl_msg");
-  if (j.ok) { el.className = "note"; el.textContent = "added";
+  if (j.ok) {
+    el.className = "note ok"; el.textContent = "Flight added.";
     f_no.value = f_date.value = f_time.value = f_aircraft.value =
       f_from.value = f_to.value = f_note.value = "";
     loadFlights();
-  } else { el.className = "note err"; el.textContent = j.message || "failed"; }
-  setTimeout(() => { el.className = "note"; el.textContent = ""; }, 4000);
+  } else {
+    el.className = "note err"; el.textContent = j.message || "Could not add flight.";
+  }
+  setTimeout(() => { el.className = "note"; el.textContent = "Route airports autofill from the flight number when left blank."; }, 4500);
 });
 loadFlights();
 </script>
