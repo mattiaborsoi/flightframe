@@ -12,12 +12,9 @@ x-common: &common
 
 services:
 
-  # The only adsb.lol position poller: one fetch per distinct tenant location
-  # group per cycle, snapshots for the renderer, rows into per-tenant history.
-  # Renders every active tenant. The collector that swept the sky around
-  # each home location once a minute was removed with the four designs
-  # that drew it; what is left queries one aircraft at a time, only while
-  # a flight is actually being tracked.
+  # Renders every active tenant's posters every three minutes, refreshes
+  # the schedules of listed flights, and runs the flight tracker: one
+  # flight at a time, only while it is actually being tracked.
   renderer:
     <<: *common
     container_name: flightframe-renderer

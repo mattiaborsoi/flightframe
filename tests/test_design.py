@@ -213,6 +213,36 @@ class TravelBoard(unittest.TestCase):
                     for _, size, content in texts(svg):
                         self.assertGreaterEqual(size, 23.0, content)
 
+    def test_the_header_counts_the_flights_in_words(self):
+        """It read "05 FLIGHTS": a zero-padded figure and no word for what
+        kind of flights they are."""
+        today, now = date(2026, 12, 6), datetime(2026, 12, 6, 12, 0)
+        for n, lang, want in ((5, "en", "5 UPCOMING FLIGHTS"),
+                              (1, "en", "1 UPCOMING FLIGHT"),
+                              (5, "it", "5 VOLI IN PROGRAMMA"),
+                              (1, "it", "1 VOLO IN PROGRAMMA")):
+            said = [t for _, _, t in texts(board.render(
+                rows(n, today), name="Sam", lang=lang, now=now).svg())]
+            self.assertIn(want, said)
+
+    def test_the_board_has_no_colophon(self):
+        """The last row repeated the name from the title and named the
+        poster. Nothing is drawn below the content's bottom edge, and with
+        nothing queued the map runs down to it."""
+        today, now = date(2026, 12, 6), datetime(2026, 12, 6, 12, 0)
+        for n in range(0, 10):
+            for lang in ("en", "it"):
+                with self.subTest(n=n, lang=lang):
+                    said = texts(board.render(rows(n, today), name="Sam",
+                                              lang=lang, now=now).svg())
+                    for _, _, content in said:
+                        self.assertNotIn("TRAVEL BOARD", content)
+                        self.assertNotIn("TABELLONE", content)
+                        self.assertNotEqual(content, "SAM")
+        self.assertNotIn("board_tag", board.STRINGS["en"])
+        alone = board.render(rows(1, today), name="Sam", now=now).svg()
+        self.assertIn(f'height="{board.BOTTOM - 712}"', alone)
+
     def test_the_board_is_byte_stable_within_a_day(self):
         today = date(2026, 12, 6)
         a = board.render(rows(3, today), name="Sam",

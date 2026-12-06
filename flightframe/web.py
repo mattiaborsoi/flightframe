@@ -1,8 +1,10 @@
-"""Local gallery and control panel, installable to an iOS home screen.
+"""The dashboard and the frames' API, installable to an iOS home screen.
 
-Stdlib only. It serves whatever is currently in the output directory — the
-renderer writes there on its own schedule and this just reflects it, so neither
-needs to know about the other.
+Stdlib only. One invite-only dashboard per household: a preview of what is
+on the frame, the flight list, live tracking and the frame's settings, in
+English or Italian. It serves whatever is currently in the tenant's output
+directory — the renderer writes there on its own schedule and this just
+reflects it, so neither needs to know about the other.
 
 Installable as a PWA: Share → Add to Home Screen on iOS gives it an icon and a
 full-screen launch with no browser chrome, which is close enough to a native
@@ -11,9 +13,6 @@ notifications and widgets, and cost weeks.
 
 The page polls a small JSON endpoint and swaps an <img> only when that design's
 mtime has actually changed, so it updates without the whole page flickering.
-
-Note: `serve --host 0.0.0.0` means anything on your network can change which
-flight is tracked. That is fine on a home LAN and wrong on a shared one.
 """
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 # The dashboard, as it renders
 
-Screenshots of the web UI on branch `webui-redesign`, taken from a local
-server in a real browser. All data is made up.
+Screenshots of the dashboard, taken from a local server in a real
+browser. All data is made up.
 
 - `desktop-tracking-light.jpg`, `desktop-tracking-dark.jpg`: a flight
   being tracked, 1024 px wide.

@@ -1,7 +1,7 @@
-"""New HTML surfaces for the multi-tenant dashboard: login and settings.
+"""The sign-in page, and the flight list and settings panels of the dashboard.
 
-The main gallery PAGE stays in web.py — it predates tenancy and moving 260
-working lines would be churn without benefit. These are the additions.
+The dashboard's own page (PAGE) and its string table for both languages
+are in web.py; the panels here are mounted into it and use its helpers.
 """
 
 LOGIN_PAGE = """<!doctype html>

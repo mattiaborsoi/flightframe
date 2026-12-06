@@ -1,6 +1,6 @@
 """Units, so the posters can speak kilometres instead of nautical miles.
 
-The APIs are aviation-native: adsb.lol reports distance in nautical miles,
+The APIs are aviation-native: FlightAware reports distance in nautical miles,
 altitude in feet, speed in knots. That is the right thing on the wire and the
 wrong thing on a wall in London, so conversion happens once, at render time.
 

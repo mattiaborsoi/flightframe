@@ -26,8 +26,8 @@ STRINGS = {
         "no_flights": "No flights planned",
         "no_flights_sub": "the sky can wait",
         "later": "AND AFTER THAT",
-        "flights_one": "01 FLIGHT",
-        "flights_many": "{n:02d} FLIGHTS",
+        "flights_one": "1 UPCOMING FLIGHT",
+        "flights_many": "{n} UPCOMING FLIGHTS",
         "standby": "STANDBY",
         "col_dep": "SCHEDULE",
         "col_gate": "GATE & TERMINAL",
@@ -40,7 +40,6 @@ STRINGS = {
         "more": "and {n} more flights",
         "more_one": "and 1 more flight",
         "route_preview": "NEXT ROUTE",
-        "board_tag": "TRAVEL BOARD",
     },
     "it": {
         "title": "Dove sta volando {name}",
@@ -51,8 +50,8 @@ STRINGS = {
         "no_flights": "Nessun volo in programma",
         "no_flights_sub": "il cielo può aspettare",
         "later": "E POI",
-        "flights_one": "01 VOLO",
-        "flights_many": "{n:02d} VOLI",
+        "flights_one": "1 VOLO IN PROGRAMMA",
+        "flights_many": "{n} VOLI IN PROGRAMMA",
         "standby": "IN PAUSA",
         "col_dep": "ORARIO",
         "col_gate": "TERMINAL E USCITA",
@@ -65,7 +64,6 @@ STRINGS = {
         "more": "e altri {n} voli",
         "more_one": "e un altro volo",
         "route_preview": "PROSSIMA ROTTA",
-        "board_tag": "TABELLONE VOLI",
     },
 }
 
@@ -73,6 +71,9 @@ MONTHS_IT = ["", "Gen", "Feb", "Mar", "Apr", "Mag", "Giu",
              "Lug", "Ago", "Set", "Ott", "Nov", "Dic"]
 WEEKDAYS_IT = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
 _CANCELLED_SENTINEL = object()
+# Where the board's content ends: the border's inner edge less the same
+# 34 px the sides keep.
+BOTTOM = 1514
 
 
 def _date_str(d: date, lang: str) -> str:
@@ -263,9 +264,6 @@ def render(
         c.text(600, 846, t["no_flights"], size=88, weight="700", family=DISPLAY, anchor="middle")
         c.line(420, 886, 780, 886, stroke=red, width=6)
         c.text(600, 956, t["no_flights_sub"], size=38, weight="400", fill=blue, anchor="middle")
-        c.line(52, 1474, 1148, 1474, stroke=ink, width=4)
-        c.text(86, 1520, name.upper(), size=23, weight="700", family=MONO)
-        c.text(1114, 1520, t["board_tag"], size=23, weight="400", fill=blue, family=MONO, anchor="end")
         return c
 
     hero, rest = flights[0], flights[1:]
@@ -375,8 +373,8 @@ def render(
     queue_start_y = 716
     if with_map:
         # The map takes what the queue leaves, so there is no blank band:
-        # alone 724 px, then 480, 360, 300, and 280 over four rows.
-        map_h = {0: 724, 1: 480, 2: 360, 3: 300}.get(len(shown), 280)
+        # alone 802 px, then 532, 404, 336, and 304 over four rows.
+        map_h = {0: 802, 1: 532, 2: 404, 3: 336}.get(len(shown), 304)
         map_y = 712
         world_map.render_route_map(
             c, x=86, y=map_y, width=1028, height=map_h,
@@ -398,7 +396,9 @@ def render(
         c.text(86, queue_start_y + 28, t["later"], size=24, weight="700", fill=blue, family=MONO, spacing=1.5)
         c.line(86, queue_start_y + 46, 1114, queue_start_y + 46, stroke=ink, width=2)
         list_top = int(queue_start_y + 64)
-        list_floor = 1424 if hidden > 0 else 1462
+        # The board ends where its side margins do: 34 px inside the
+        # border. There is no colophon; the name is already in the title.
+        list_floor = BOTTOM - 38 if hidden > 0 else BOTTOM
         # Whole pixels throughout: a two-pixel rule on a half-pixel
         # boundary is drawn as four rows of grey, and the panel has no
         # grey; it comes out as a speckle of whichever ink is nearest.
@@ -424,10 +424,5 @@ def render(
                 c.line(86, y_top + row_h - 2, 1114, y_top + row_h - 2, stroke=blue, width=2)
         if hidden > 0:
             more = t["more_one"] if hidden == 1 else t["more"].format(n=hidden)
-            c.text(86, 1454, f"+ {more}", size=24, weight="700", fill=blue, family=MONO)
-
-    # 6. Quiet Swiss colophon footer
-    c.line(52, 1474, 1148, 1474, stroke=ink, width=4)
-    c.text(86, 1520, name.upper(), size=23, weight="700", family=MONO)
-    c.text(1114, 1520, t["board_tag"], size=23, weight="400", fill=blue, family=MONO, anchor="end")
+            c.text(86, BOTTOM - 8, f"+ {more}", size=24, weight="700", fill=blue, family=MONO)
     return c
