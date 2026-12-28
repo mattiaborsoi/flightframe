@@ -2,9 +2,10 @@
 
 Three things live here: a table of airport coordinates for when the dated
 schedule has not supplied them, a great-circle route between two points,
-and the world's coastlines to draw it over (land.json, thinned from Natural
-Earth by tools/build_land.py). Nothing here touches the network, so a
-render is the same on every machine and in every test.
+and the world to draw it over: coastlines (land.json) and country borders
+(borders.json), both thinned from Natural Earth by tools/build_land.py and
+tools/build_borders.py. Nothing here touches the network, so a render is
+the same on every machine and in every test.
 """
 from __future__ import annotations
 
@@ -148,6 +149,29 @@ def land() -> list[tuple[tuple[float, float, float, float], list[list[float]]]]:
             loaded.append(((min(lons), min(lats), max(lons), max(lats)), rings))
         _LAND = loaded
     return _LAND
+
+
+_BORDERS_FILE = Path(__file__).with_name("borders.json")
+_BORDER_MIN_PX = 28.0   # a border shorter than this on the glass: not drawn
+_BORDER_DOT_PX = 6.0    # one dot this often along a border
+_BORDERS: list[tuple[tuple[float, float, float, float], list[float]]] | None = None
+
+
+def borders() -> list[tuple[tuple[float, float, float, float], list[float]]]:
+    """Country borders over land as [(bounding box, line)], loaded once.
+
+    A line is a flat [lon, lat, lon, lat, ...]. Built from Natural Earth
+    by tools/build_borders.py.
+    """
+    global _BORDERS
+    if _BORDERS is None:
+        try:
+            lines = json.loads(_BORDERS_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            lines = []           # no borders is a plainer map, not a crash
+        _BORDERS = [((min(l[0::2]), min(l[1::2]), max(l[0::2]), max(l[1::2])), l)
+                    for l in lines]
+    return _BORDERS
 
 
 def is_land(lat: float, lon: float) -> bool:
@@ -441,6 +465,41 @@ def render_route_map(
             c.add(f'<path d="{"".join(coast)}" fill="none" stroke="{ink}" '
                   f'stroke-width="2" stroke-linejoin="round" '
                   f'stroke-linecap="round"/>')
+    # Country borders, over the land and under everything else. On a map
+    # of half the world the short ones (Luxembourg, the Balkans) are a
+    # tangle of specks, so a border has to be worth drawing at this zoom.
+    # They are dotted black: the route is the only blue line on the land.
+    # Each dot is a whole 2x2 pixels on the pixel grid, like the sea's: a
+    # dashed stroke this fine is all anti-aliasing, and grey edges come
+    # out of the panel's six inks as green and yellow.
+    dots: set[tuple[int, int]] = set()
+    for (west, south, east, north), line in borders():
+        if north < min_lat or south > max_lat:
+            continue
+        for turn in (-360.0, 0.0, 360.0):
+            if east + turn < min_lon or west + turn > max_lon:
+                continue
+            xy = [proj(line[i + 1], line[i] + turn)
+                  for i in range(0, len(line), 2)]
+            if sum(math.hypot(b[0] - a[0], b[1] - a[1])
+                   for a, b in zip(xy, xy[1:])) < _BORDER_MIN_PX:
+                continue
+            due = 0.0
+            for (ax, ay), (bx, by) in zip(xy, xy[1:]):
+                seg = math.hypot(bx - ax, by - ay)
+                while seg and due <= seg:
+                    t = due / seg
+                    dots.add((round(ax + (bx - ax) * t) - 1,
+                              round(ay + (by - ay) * t) - 1))
+                    due += _BORDER_DOT_PX
+                due -= seg
+    # Only the dots inside the frame: a border runs on past the map's edge.
+    dots = {(px, py) for px, py in dots
+            if x - 2 <= px <= x + width and y - 2 <= py <= y + height}
+    if dots:
+        c.add('<path class="borders" d="'
+              + "".join(f"M{px} {py}h2v2h-2z" for px, py in sorted(dots))
+              + f'" fill="{ink}" shape-rendering="crispEdges"/>')
     for lx, ly, lbl in labels:
         c.halo_text(lx, ly, lbl, size=23, family=mono, weight="400", halo_width=6)
 

@@ -62,6 +62,7 @@ desktop, and installable to an iOS home screen. More screenshots in
       preview_posters.py every poster state as a PNG, from made-up data
       simulate_frame.py  protocol conformance check, no hardware needed
       build_land.py      rebuilds the map's coastlines from Natural Earth
+      build_borders.py   and its country borders
       backup.sh          nightly backup of the data folder
     docs/                sample posters and dashboard screenshots
     caddy/               TLS termination for cloud deployment
@@ -134,8 +135,8 @@ simulator.
 - Flight in progress: [FlightAware AeroAPI](https://www.flightaware.com/aeroapi/).
 - Schedules: AeroDataBox or aviationstack (optional key).
 - Routes: [adsbdb](https://adsbdb.com), keyless and volunteer-funded.
-- Coastlines: [Natural Earth](https://www.naturalearthdata.com) 1:50m
-  land, public domain.
+- Coastlines and country borders: [Natural Earth](https://www.naturalearthdata.com)
+  1:50m, public domain.
 - Aircraft outlines: fetched at runtime from
   [AircraftShapesSVG](https://github.com/RexKramer1/AircraftShapesSVG)
   (GPL-3.0) and cached, not redistributed here.

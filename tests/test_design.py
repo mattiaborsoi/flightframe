@@ -385,6 +385,83 @@ class RouteMap(unittest.TestCase):
         self.assertIn("XQP", c.svg())
         self.assertIn("ZZZ", c.svg())
 
+    def _border_dots(self, lines=None, **route):
+        """The border dots of one map as [(x, y)], and the ink they are in."""
+        from unittest.mock import patch
+        boxed = None if lines is None else [
+            ((min(l[0::2]), min(l[1::2]), max(l[0::2]), max(l[1::2])), l)
+            for l in lines]
+        c = canvas.Canvas()
+        with patch.object(world_map, "_BORDERS",
+                          world_map.borders() if boxed is None else boxed):
+            world_map.render_route_map(c, x=86, y=712, width=1028, height=802,
+                                       **route)
+        found = re.findall(r'<path class="borders" d="([^"]+)" fill="([^"]+)"',
+                           c.svg())
+        if not found:
+            return [], None, c.svg()
+        self.assertEqual(len(found), 1)
+        d, fill = found[0]
+        dots = [(int(a), int(b)) for a, b in
+                re.findall(r"M(-?\d+) (-?\d+)h2v2h-2z", d)]
+        # Nothing in the path but whole-pixel 2x2 squares.
+        self.assertEqual("".join(f"M{px} {py}h2v2h-2z" for px, py in dots), d)
+        return dots, fill, c.svg()
+
+    def test_country_borders_are_black_dots_on_whole_pixels(self):
+        """A dashed hairline is all anti-aliasing, and grey comes out of
+        the panel's six inks as green and yellow specks. Each dot is a
+        whole 2x2 pixels, and black: the route stays the only blue line
+        on the land."""
+        from flightframe import palette
+        dots, fill, svg = self._border_dots(origin_iata="LHR", dest_iata="BSL")
+        self.assertGreater(len(dots), 300)
+        self.assertEqual(fill, palette.INK)
+        self.assertEqual(len(dots), len(set(dots)))
+        for px, py in dots:
+            self.assertTrue(84 <= px <= 1114 and 710 <= py <= 1514, (px, py))
+        # Basel sits where three countries meet; London is on an island.
+        ends = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="10"', svg)
+        (lx, ly), (bx, by) = [(float(a), float(b)) for a, b in ends[:2]]
+
+        def nearest(x, y):
+            return min(((px - x) ** 2 + (py - y) ** 2) ** 0.5 for px, py in dots)
+        self.assertLess(nearest(bx, by), 30)
+        self.assertGreater(nearest(lx, ly), 50)     # the coast at Dunkirk
+
+    def test_a_border_is_one_dot_every_six_pixels(self):
+        dots, _, _ = self._border_dots([[0.0, 49.0, 8.0, 49.0]],
+                                       origin_iata="LHR", dest_iata="BSL")
+        self.assertGreater(len(dots), 20)
+        self.assertEqual(len({py for _, py in dots}), 1)
+        xs = sorted(px for px, _ in dots)
+        self.assertEqual({b - a for a, b in zip(xs, xs[1:])}, {6})
+
+    def test_a_border_too_short_to_read_is_left_out(self):
+        """On a map of half the world the Balkans are a tangle of specks."""
+        dots, _, _ = self._border_dots([[6.0, 49.0, 6.3, 49.0]],
+                                       origin_iata="LHR", dest_iata="HND")
+        self.assertEqual(dots, [])
+        dots, _, _ = self._border_dots([[6.0, 49.0, 6.3, 49.0],
+                                        [60.0, 50.0, 80.0, 50.0]],
+                                       origin_iata="LHR", dest_iata="HND")
+        self.assertTrue(dots)
+        self.assertEqual(len({py for _, py in dots}), 1)
+
+    def test_a_map_without_the_border_file_still_draws(self):
+        dots, _, svg = self._border_dots([], origin_iata="LHR", dest_iata="BSL")
+        self.assertEqual(dots, [])
+        self.assertIn("LHR", svg)
+
+    def test_the_border_file_is_lines_of_lon_lat_pairs(self):
+        lines = world_map.borders()
+        self.assertGreater(len(lines), 300)
+        for (west, south, east, north), line in lines:
+            self.assertEqual(len(line) % 2, 0)
+            self.assertGreaterEqual(len(line), 4)
+            self.assertTrue(-180 <= west <= east <= 180, (west, east))
+            self.assertTrue(-90 <= south <= north <= 90, (south, north))
+
     def test_the_flown_line_ends_at_the_aeroplane(self):
         """Progress comes from the clock, the position from a radar return
         a few minutes old; drawn separately they disagree on the glass."""

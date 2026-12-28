@@ -19,3 +19,8 @@ islands with a bounding box under 0.35 degrees dropped) and stored in
 `flightframe/render/land.json`. Airports on the shore or on small or
 reclaimed islands (Fiumicino, Hong Kong, Kansai, Incheon) can show as a
 dot just off the coast.
+
+Country borders are Natural Earth's 1:50m land boundary lines, thinned the
+same way by `tools/build_borders.py` into `flightframe/render/borders.json`
+and drawn as black dots. A border shorter than 28 pixels at the map's zoom
+is left out, so a map of half the world is not a tangle of small states.
