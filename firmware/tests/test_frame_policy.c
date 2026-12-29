@@ -43,6 +43,13 @@ int main(void)
     assert(fp_auto_portal_due(24, 24));
     assert(fp_auto_portal_due(255, 24));
     assert(!fp_auto_portal_due(255, 0));
+    /* The same afternoon the first time, about daily after that. */
+    assert(fp_auto_portal_threshold(0, 9, 24) == 9);
+    assert(fp_auto_portal_threshold(1, 9, 24) == 24);
+    assert(fp_auto_portal_threshold(200, 9, 24) == 24);
+    assert(fp_auto_portal_due(9, fp_auto_portal_threshold(0, 9, 24)));
+    assert(!fp_auto_portal_due(9, fp_auto_portal_threshold(1, 9, 24)));
+    assert(!fp_auto_portal_due(255, fp_auto_portal_threshold(1, 9, 0)));
 
     /* Firmware offers: no repeats, no retry loop after a rollback. */
     assert(fp_fw_offer_acceptable("1.0.1", "1.0.0", ""));

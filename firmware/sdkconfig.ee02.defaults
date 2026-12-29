@@ -15,11 +15,12 @@
 # resolved against Arduino core 3.3.10 variants/XIAO_ESP32S3_Plus/pins_arduino.h
 # (D8=7, D10=9, TX=43, RX=44).
 #
-# NOT YET CONFIRMED ON LIVE HARDWARE. The panel signals below are trustworthy
-# (vendor header, corroborated), but nothing here has been driven against the
-# real EE02 yet. A wrong CS or EN does not fail cleanly — it drives the panel
-# incorrectly, which reads as an art bug. Confirm with the Arduino sanity flash
-# on the real board before trusting this profile.
+# CONFIRMED ON LIVE HARDWARE: two EE02 boards have drawn their posters with
+# exactly these panel pins since September 2026, and the keys were measured
+# on the board itself (below). The EE02 gives its owner a RESET button and
+# three keys. Nothing may depend on a BOOT button: flashing uses the
+# USB-Serial/JTAG reset into download mode, and the port exists only while
+# the chip is awake.
 
 # --- Identity ---
 # Reported to the server during setup. Without this the board inherits
@@ -56,23 +57,15 @@ CONFIG_ESP_CONSOLE_UART_DEFAULT=n
 #   printed KEY2 -> GPIO3
 #   printed KEY3 -> GPIO5
 #
-# Note what is and is not settled by that. The pin order is measured fact. The
-# ROLE assignment below is a decision, not a discovery: unlike the E1004, whose
-# buttons carry printed icons (circular-refresh, left arrow, right arrow) and
-# therefore had a correct answer to find, the EE02's buttons are printed only
-# KEY1/KEY2/KEY3. The silkscreen carries no semantics, so we choose.
+# The pin order is measured fact. Which key does what no longer depends on
+# it: since release 1.0.0 every key behaves the same (a tap fetches, a 3 s
+# hold opens the Wi-Fi page, a key held through RESET factory-resets), so
+# the three symbols below only need to name the three keys, in any order.
+# The EE02's keys are printed KEY1/KEY2/KEY3 and carry no icons.
 #
-# The choice is ordered by blast radius. Poll is the everyday control and gets
-# the first button; admin — whose ten-second hold is a DESTRUCTIVE FACTORY
-# RESET — gets the last, so a stray long-press on the obvious button cannot
-# wipe a frame.
-#
-#   KEY2 (poll now)      -> printed KEY1 / GPIO2
-#   KEY1 (pairing QR)    -> printed KEY2 / GPIO3
-#   KEY0 (admin hold)    -> printed KEY3 / GPIO5
-#
-# The enclosure's concealed plungers must follow this assignment, not the
-# E1004's. Changing it later silently re-points the factory reset.
+#   KEY2 -> printed KEY1 / GPIO2
+#   KEY1 -> printed KEY2 / GPIO3
+#   KEY0 -> printed KEY3 / GPIO5
 CONFIG_FP_PIN_KEY0=5
 CONFIG_FP_PIN_KEY1=3
 CONFIG_FP_PIN_KEY2=2

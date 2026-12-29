@@ -35,6 +35,11 @@ fp_button_action_t fp_gesture_classify(bool from_sleep, uint32_t held_ms,
  * and shows its setup page. Zero disables it. */
 bool fp_auto_portal_due(uint8_t consecutive_failures, uint8_t threshold);
 
+/* The failure count that opens the setup page: `first` until it has been
+ * shown once since the last successful poll, `repeat` after that. */
+uint8_t fp_auto_portal_threshold(uint8_t pages_shown, uint8_t first,
+                                 uint8_t repeat);
+
 /* A firmware offer is taken only if it names a version that is neither the
  * one already running nor one this frame already rolled back from. The
  * server decides what is newer; this only stops repeats and retry loops. */

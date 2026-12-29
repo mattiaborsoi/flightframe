@@ -162,11 +162,24 @@ menu "FlightPortrait"
     config FP_AUTO_PORTAL_FAILS
         int "Consecutive failed wakes before the frame asks for attention"
         range 0 255
+        default 9
+        help
+            After this many failed wakes in a row the frame shows its setup
+            page and QR, with the reason it could not connect, instead of
+            silently showing a stale image. Failed wakes are spaced 5, 10,
+            20, 40 minutes and then hourly, so 9 is a little over five
+            hours: long enough to ride out a router restart or a short
+            outage, short enough to be seen the same day. 0 disables it.
+
+    config FP_AUTO_PORTAL_REPEAT_FAILS
+        int "Failed wakes before the setup page is shown again"
+        range 0 255
         default 24
         help
-            After this many failed wakes in a row (about a day at the 1 h
-            backoff cap) the frame shows its setup page and QR, with the
-            reason it could not connect, instead of silently showing a stale
-            image. Then it starts counting again. 0 disables it.
+            Once the page has been shown and nobody used it, it comes back
+            after this many further failed wakes (24 is about 20 hours),
+            not every five: each showing costs a panel refresh and fifteen
+            minutes of hotspot. A successful poll starts over. 0 means the
+            page is shown once and not again.
 
 endmenu

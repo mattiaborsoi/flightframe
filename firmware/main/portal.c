@@ -339,6 +339,13 @@ static esp_err_t run_portal_ui(bool wifi_only, fp_attention_t why)
     /* The QR joins the phone to that hotspot; the portal then self-opens. */
     char qr[96];
     snprintf(qr, sizeof(qr), "WIFI:T:nopass;S:%s;;", (char *)ap.ap.ssid);
+    /* The glass says why the page is there, how to use it, and how to get
+     * it back: the hotspot closes after PORTAL_TIMEOUT_S but the picture
+     * stays, and a bare QR that no longer leads anywhere explained nothing.
+     * Static: 768 bytes is too much for this task's stack. */
+    static fp_caption_t caption;
+    fp_caption_for_setup(&caption, why, (const char *)ap.ap.ssid,
+                         PORTAL_TIMEOUT_S / 60, CONFIG_FP_WIFI_HOLD_MS);
     /* The QR is the page's only visible sign. The panel refuses to redraw
      * within its spacing guard, and this used to skip the QR entirely when
      * that happened: a held key shortly after a refresh showed nothing. Wait
@@ -357,7 +364,7 @@ static esp_err_t run_portal_ui(bool wifi_only, fp_attention_t why)
         nvs_get_u8(nvs, FP_NVS_PROV_QR_DRAWN, &drawn);
         if (!drawn && fp_panel_wait_seconds() == 0) {
             if (fp_qr_invalidate_cached_poster() == ESP_OK &&
-                fp_qr_display(qr) == ESP_OK) {
+                fp_qr_display_captioned(qr, &caption) == ESP_OK) {
                 nvs_set_u8(nvs, FP_NVS_PROV_QR_DRAWN, 1);
                 nvs_commit(nvs);
             }

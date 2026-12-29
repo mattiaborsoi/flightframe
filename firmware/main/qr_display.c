@@ -13,13 +13,9 @@
 #include "nvs_schema.h"
 #include "panel.h"
 
-#define WIDTH 1200
-#define HEIGHT 1600
-#define ROW_BYTES (WIDTH / 2)
-#define QUIET_MODULES 4
-
 typedef struct {
     uint8_t *framebuffer;
+    const fp_caption_t *caption;   /* flightframe: words around the QR */
     esp_err_t result;
 } qr_context_t;
 
@@ -45,16 +41,6 @@ esp_err_t fp_qr_invalidate_cached_poster(void)
     return err;
 }
 
-static void set_black(uint8_t *buf, int x, int y)
-{
-    size_t i = (size_t)y * ROW_BYTES + (size_t)x / 2;
-    if ((x & 1) == 0) {
-        buf[i] &= 0x0f; /* left pixel is the high nibble */
-    } else {
-        buf[i] &= 0xf0;
-    }
-}
-
 static void render_qr(esp_qrcode_handle_t qr)
 {
     qr_context_t *ctx = s_context;
@@ -62,15 +48,14 @@ static void render_qr(esp_qrcode_handle_t qr)
         return;
     }
     int modules = esp_qrcode_get_size(qr);
-    int total = modules + 2 * QUIET_MODULES;
-    int scale = (WIDTH < HEIGHT ? WIDTH : HEIGHT) / total;
-    if (scale < 1) {
+    fp_qr_place_t place;
+    if (!fp_qr_place(modules, ctx->caption != NULL, &place)) {
         ctx->result = ESP_ERR_INVALID_SIZE;
         return;
     }
-    int square = total * scale;
-    int origin_x = (WIDTH - square) / 2 + QUIET_MODULES * scale;
-    int origin_y = (HEIGHT - square) / 2 + QUIET_MODULES * scale;
+    int scale = place.scale;
+    int origin_x = place.origin_x;
+    int origin_y = place.origin_y;
     for (int my = 0; my < modules; ++my) {
         for (int mx = 0; mx < modules; ++mx) {
             if (!esp_qrcode_get_module(qr, mx, my)) {
@@ -80,15 +65,24 @@ static void render_qr(esp_qrcode_handle_t qr)
             int y0 = origin_y + my * scale;
             for (int y = y0; y < y0 + scale; ++y) {
                 for (int x = x0; x < x0 + scale; ++x) {
-                    set_black(ctx->framebuffer, x, y);
+                    fp_page_set_black(ctx->framebuffer, x, y);
                 }
             }
         }
+    }
+    if (ctx->caption) {
+        fp_caption_draw(ctx->framebuffer, ctx->caption);
     }
     ctx->result = fp_panel_draw(ctx->framebuffer);
 }
 
 esp_err_t fp_qr_display(const char *payload)
+{
+    return fp_qr_display_captioned(payload, NULL);
+}
+
+esp_err_t fp_qr_display_captioned(const char *payload,
+                                  const fp_caption_t *caption)
 {
     if (!payload || payload[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
@@ -107,6 +101,7 @@ esp_err_t fp_qr_display(const char *payload)
     memset(buf, 0x11, FP_IMAGE_BYTES); /* Spectra code 1 = white */
     qr_context_t ctx = {
         .framebuffer = buf,
+        .caption = caption,
         .result = ESP_FAIL,
     };
     esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();

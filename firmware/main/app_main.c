@@ -48,14 +48,18 @@ static void sleep_after_failure(nvs_handle_t nvs)
     uint8_t count = read_u8(nvs, FP_NVS_BACKOFF_N);
     uint32_t seconds = fp_backoff_seconds(count);
     uint8_t next = count < UINT8_MAX ? count + 1 : count;
-    if (fp_auto_portal_due(next, CONFIG_FP_AUTO_PORTAL_FAILS)) {
-        /* flightframe: a day of failures. Stop failing quietly behind a
+    if (fp_auto_portal_due(next, fp_auto_portal_threshold(
+            fp_frame_pages_shown(), CONFIG_FP_AUTO_PORTAL_FAILS,
+            CONFIG_FP_AUTO_PORTAL_REPEAT_FAILS))) {
+        /* flightframe: hours of failures. Stop failing quietly behind a
          * stale poster and show the setup page with the reason, on a clean
-         * boot (the page cannot open with Wi-Fi already running). Counting
-         * restarts, so the page returns at most about once a day. */
+         * boot (the page cannot open with Wi-Fi already running). The
+         * first page comes after about five hours; counting restarts and
+         * the next ones come about once a day. */
         nvs_set_u8(nvs, FP_NVS_BACKOFF_N, 0);
         nvs_commit(nvs);
         nvs_close(nvs);
+        fp_frame_pages_note();
         fp_attention_t why = fp_frame_failure_last();
         fp_frame_attention_request(why != FP_ATTN_NONE ? why : FP_ATTN_SERVER);
         esp_restart();
@@ -254,6 +258,7 @@ void app_main(void)
     nvs_set_u8(nvs, FP_NVS_BACKOFF_N, 0);
     nvs_commit(nvs);
     nvs_close(nvs);
+    fp_frame_pages_reset();
     fp_ota_confirm_if_pending();
     if (result == FP_POLL_OK_DEFERRED) {
         /* The art is in hand but the panel's refresh spacing outlasted this

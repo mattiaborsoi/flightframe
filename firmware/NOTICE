@@ -110,3 +110,42 @@ Release 1.0.1 (October 2026), further modifications:
 
   CMakeLists.txt
       Version 1.0.1.
+
+Release 1.1.2 (December 2026), further modifications. The same code was
+first flashed over USB as 1.1.0; 1.1.1 was a deliberately broken image used
+once to test the rollback and was never released:
+
+  main/wifi.c
+      The access point remembered for a fast join is forgotten when the setup
+      page saves a network, and a join that cannot find it is tried again by
+      network name alone. A frame moved to a new router used to look for the
+      new network at the old router's address and never join.
+
+  Added main/page_text.c, main/page_text.h, main/page_glyphs.inc,
+  tools/build_glyphs.py, tests/test_page_text.c
+      Text on the panel for the setup page: two typefaces compiled in as
+      one-bit bitmaps (Barlow Condensed, SIL Open Font License, rasterised by
+      tools/build_glyphs.py), a centred line, and the page's caption. The
+      layout is host-tested.
+
+  main/qr_display.c, main/qr_display.h, main/portal.c
+      The setup page prints why it opened above the QR and, below it, what to
+      do, the hotspot's name and address, how long the hotspot stays open and
+      the gesture that reopens it. It was a bare QR. The QR geometry moved to
+      page_text.c; without a caption it is unchanged.
+
+  main/app_main.c, main/frame.c, main/frame.h, main/frame_policy.c,
+  main/frame_policy.h, main/Kconfig.projbuild
+      The setup page opens by itself after 9 failed wakes in a row (a little
+      over five hours) instead of 24, and after that about once a day until
+      the frame reaches its server again.
+
+  tools/check.sh
+      Runs the new host test.
+
+  sdkconfig.ee02.defaults
+      Comments only: the pins are confirmed on hardware, and every key has
+      behaved the same since 1.0.0.
+
+  CMakeLists.txt
+      Version 1.1.2.

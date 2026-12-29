@@ -52,6 +52,17 @@ static void remember_ap(const wifi_ap_record_t *ap)
     }
 }
 
+/* flightframe: the remembered access point is a hint for a fast join, and
+ * a hint can go stale. It used to be kept when the Wi-Fi page saved a new
+ * network, and loading it pins the join to that one access point: after a
+ * router was replaced (Dec 2026) the frame looked for the new network at
+ * the old router's address and never joined, without one login attempt. */
+static void forget_ap(nvs_handle_t nvs)
+{
+    nvs_erase_key(nvs, FP_NVS_WIFI_BSSID);
+    nvs_erase_key(nvs, FP_NVS_WIFI_CHAN);
+}
+
 esp_err_t fp_wifi_platform_init(void)
 {
     if (s_platform_ready) {
@@ -116,6 +127,9 @@ esp_err_t fp_wifi_store_credentials(const wifi_sta_config_t *cfg)
     err = nvs_set_str(nvs, FP_NVS_WIFI_SSID, ssid);
     if (err == ESP_OK) {
         err = nvs_set_str(nvs, FP_NVS_WIFI_PASS, password);
+    }
+    if (err == ESP_OK) {
+        forget_ap(nvs);         /* a new network is a new access point */
     }
     if (err == ESP_OK) {
         err = nvs_commit(nvs);
@@ -236,6 +250,7 @@ esp_err_t fp_wifi_connect(int timeout_ms)
         return fp_wifi_sync_time();
     }
 
+    bool pinned = cfg.sta.bssid_set || cfg.sta.channel != 0;
     s_retries = 0;
     xEventGroupClearBits(s_events, CONNECTED_BIT | FAILED_BIT);
     err = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -267,6 +282,39 @@ esp_err_t fp_wifi_connect(int timeout_ms)
     EventBits_t bits = xEventGroupWaitBits(
         s_events, CONNECTED_BIT | FAILED_BIT, pdFALSE, pdFALSE,
         pdMS_TO_TICKS(timeout_ms));
+    if (!(bits & CONNECTED_BIT) && pinned) {
+        /* flightframe: the remembered access point did not answer. It may
+         * have been replaced by one with the same network name (a new
+         * router, a mesh node swapped), so forget it and look for the
+         * network by name before calling this wake a failure. */
+        ESP_LOGW(TAG, "remembered access point not found; "
+                      "forgetting it and searching by name");
+        nvs_handle_t nvs;
+        if (nvs_open(FP_NVS_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK) {
+            forget_ap(nvs);
+            nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+        s_retries = 100;                 /* no reconnects from the handler */
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(200));
+        err = fp_wifi_load_credentials(&cfg.sta);
+        if (err == ESP_OK) {
+            err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+        }
+        memset(&cfg, 0, sizeof(cfg));
+        if (err == ESP_OK) {
+            s_retries = 0;
+            xEventGroupClearBits(s_events, CONNECTED_BIT | FAILED_BIT);
+            err = esp_wifi_connect();
+        }
+        if (err != ESP_OK) {
+            return err;
+        }
+        bits = xEventGroupWaitBits(
+            s_events, CONNECTED_BIT | FAILED_BIT, pdFALSE, pdFALSE,
+            pdMS_TO_TICKS(timeout_ms));
+    }
     if (!(bits & CONNECTED_BIT)) {
         ESP_LOGW(TAG, "join failed/timeout");
         return ESP_FAIL;

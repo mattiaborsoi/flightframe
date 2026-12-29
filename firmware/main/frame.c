@@ -26,6 +26,7 @@ static const char *TAG = "frame";
 #define NVS_ATTN     "ff_attn"      /* u8 fp_attention_t, pending page   */
 #define NVS_LASTFAIL "ff_lastfail"  /* u8 fp_attention_t, last failure   */
 #define NVS_FWBAD    "ff_fwbad"     /* str, version rolled back from     */
+#define NVS_PAGES    "ff_pages"     /* u8, setup pages shown unanswered  */
 
 static bool has_str(nvs_handle_t nvs, const char *key)
 {
@@ -151,6 +152,26 @@ fp_attention_t fp_frame_attention_take(void)
         }
     }
     return (fp_attention_t)why;
+}
+
+uint8_t fp_frame_pages_shown(void)
+{
+    return get_u8(NVS_PAGES);
+}
+
+void fp_frame_pages_note(void)
+{
+    uint8_t n = get_u8(NVS_PAGES);
+    if (n < UINT8_MAX) {
+        set_u8(NVS_PAGES, n + 1);
+    }
+}
+
+void fp_frame_pages_reset(void)
+{
+    if (get_u8(NVS_PAGES) != 0) {
+        set_u8(NVS_PAGES, 0);
+    }
 }
 
 void fp_frame_failure_note(fp_attention_t why)

@@ -28,6 +28,12 @@ bool fp_auto_portal_due(uint8_t consecutive_failures, uint8_t threshold)
     return threshold != 0 && consecutive_failures >= threshold;
 }
 
+uint8_t fp_auto_portal_threshold(uint8_t pages_shown, uint8_t first,
+                                 uint8_t repeat)
+{
+    return pages_shown == 0 ? first : repeat;
+}
+
 bool fp_fw_offer_acceptable(const char *offered, const char *running,
                             const char *rejected)
 {

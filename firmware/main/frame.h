@@ -27,6 +27,12 @@ void fp_frame_attention_request(fp_attention_t why);
 fp_attention_t fp_frame_attention_take(void);
 
 /* What went wrong on the last failed wake, shown on the setup page. */
+/* How many times the setup page has opened by itself since the frame last
+ * reached its server: the first comes quickly, the rest about daily. */
+uint8_t fp_frame_pages_shown(void);
+void fp_frame_pages_note(void);
+void fp_frame_pages_reset(void);
+
 void fp_frame_failure_note(fp_attention_t why);
 fp_attention_t fp_frame_failure_last(void);
 
